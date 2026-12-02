@@ -1,46 +1,46 @@
 /// Centralized repository for all external URLs, API endpoints, developer social links,
-/// support links, and provider URLs used throughout Looper Music.
+/// support links, and provider URLs used throughout Divora.
 class AppLinks {
   AppLinks._();
 
   // App GitHub & Releases Links
-  static const String githubRepo = 'https://github.com/devvlooper/LooperMusic';
+  static const String githubRepo = 'https://github.com/teamsharkd89-commits/Divora';
   static const String githubReleasesApi =
-      'https://api.github.com/repos/devvlooper/LooperMusic/releases/latest';
+      'https://api.github.com/repos/teamsharkd89-commits/Divora/releases/latest';
 
   /// Hand-uploaded builds, checked alongside the releases (see UpdateService).
   static const String githubMediaBuildsApi =
-      'https://api.github.com/repos/devvlooper/LooperMusic/contents/media';
+      'https://api.github.com/repos/teamsharkd89-commits/Divora/contents/media';
   static const String githubMediaRaw =
-      'https://raw.githubusercontent.com/devvlooper/LooperMusic/main/media';
+      'https://raw.githubusercontent.com/teamsharkd89-commits/Divora/main/media';
   static const String githubMediaBuildsWeb =
-      'https://github.com/devvlooper/LooperMusic/tree/main/media';
+      'https://github.com/teamsharkd89-commits/Divora/tree/main/media';
 
   /// Everyone who has committed to the repo; the About screen's maintainers
   /// row is built from it, so new contributors show up without a release.
   static const String githubContributorsApi =
-      'https://api.github.com/repos/devvlooper/LooperMusic/contributors';
+      'https://api.github.com/repos/teamsharkd89-commits/Divora/contributors';
 
   /// Public repo whose star count and page the About screen shows.
   static const String githubStatsRepoApi =
-      'https://api.github.com/repos/devvlooper/LooperMusic';
+      'https://api.github.com/repos/teamsharkd89-commits/Divora';
   static const String githubStatsRepo =
-      'https://github.com/devvlooper/LooperMusic';
+      'https://github.com/teamsharkd89-commits/Divora';
   static const String githubReleasesWeb =
-      'https://github.com/devvlooper/LooperMusic/releases';
+      'https://github.com/teamsharkd89-commits/Divora/releases';
   static const String playStoreWeb =
-      'https://play.google.com/store/apps/details?id=com.looper.player';
+      'https://github.com/teamsharkd89-commits/Divora/releases'  // Divora has no Play Store listing; point at GitHub releases instead;
 
   // About > Socials. Empty until the channels exist; empty links do nothing.
-  static const String socialDiscord = 'https://discord.gg/9nFHhg94wn';
+  static const String socialDiscord = '';  // upstream Discord removed
   static const String socialGithub =
-      'https://github.com/devvlooper/LooperMusic';
-  static const String socialTelegram = 'https://t.me/looperPlayer';
+      'https://github.com/teamsharkd89-commits/Divora';
+  static const String socialTelegram = '';  // upstream Telegram removed
 
   // Support & Donation
-  static const String koFi = 'https://ko-fi.com/L2L124TL7L';
+  static const String koFi = '';  // upstream Ko-fi removed
 
-  /// UPI payment link (`upi://pay?pa=<vpa>&pn=Looper`). Empty hides the
+  /// UPI payment link (`upi://pay?pa=<vpa>&pn=Divora`). Empty hides the
   /// "Support Via UPI" row in setup.
   static const String upi = '';
 

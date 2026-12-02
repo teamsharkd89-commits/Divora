@@ -1,5 +1,5 @@
 /// Which APK set this app updates from: `online` here, `offline` in the
-/// offline Looper Player build. Must match the release asset names.
+/// offline Divora build. Must match the release asset names.
 const apkEdition = 'online';
 
 /// One APK attached to a GitHub release.
@@ -74,7 +74,7 @@ class GithubRelease {
 
   /// A build uploaded by hand to the repo's `media/<edition>/` folder, from a
   /// GitHub `contents` listing. The version comes from the APK names
-  /// (`looper-player-v3.0.1-arm64-v8a-online-release.apk`); tag is empty
+  /// (`divora-v3.2.0-arm64-v8a-online-release.apk`); tag is empty
   /// when the folder holds no versioned APK.
   factory GithubRelease.fromContents(
     List<dynamic> json, {

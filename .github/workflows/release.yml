@@ -155,7 +155,7 @@ jobs:
               echo "::error::No $abi APK found in $dir (see listing above)"
               exit 1
             fi
-            cp "$src" "$out/looper-player-v${VERSION}-${abi}-online-release.apk"
+            cp "$src" "$out/divora-v${VERSION}-${abi}-online-release.apk"
           done
 
       - name: Verify APK Signatures
@@ -232,7 +232,7 @@ jobs:
             notes=default-notes.md
             generate=--generate-notes
             cat > "$notes" <<EOF
-          ## Looper Music $TAG_NAME
+          ## Divora $TAG_NAME
 
           #### Downloads
           - **Android**: pick the APK for your phone (\`arm64-v8a\` for most phones) or the universal APK.
@@ -249,5 +249,5 @@ jobs:
 
           gh release create "$TAG_NAME" release-binaries/* \
             --target "$GITHUB_SHA" \
-            --title "Looper Music $TAG_NAME" \
+            --title "Divora $TAG_NAME" \
             --notes-file "$notes" $generate

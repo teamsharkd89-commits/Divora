@@ -41,7 +41,7 @@ class LooperVersionTile extends ConsumerWidget {
     return ListTile(
       leading: const Icon(LucideIcons.info),
       title: Text(
-        'Looper Music',
+        'Divora',
         style: AppFonts.settingsStyle(
           color: Colors.white,
           fontWeight: FontWeight.w500,
@@ -132,7 +132,7 @@ class OpenSourceLicensesTile extends ConsumerWidget {
         Navigator.of(context, rootNavigator: true).push(
           MaterialPageRoute(
             builder: (context) => LicensePage(
-              applicationName: 'Looper Music',
+              applicationName: 'Divora',
               applicationVersion: versionAsync.value,
             ),
           ),
@@ -694,7 +694,7 @@ class AboutHeroCard extends ConsumerWidget {
           ),
           const SizedBox(width: 3),
           Text(
-            'Looper Music',
+            'Divora',
             style: GoogleFonts.pixelifySans(
               fontSize: 16,
               height: 13 / 16,
@@ -1001,19 +1001,9 @@ const double _dialogRadius = 20;
 /// Social channels shown on the Socials card and in its dialog.
 List<_GridEntry> _socials() => [
   (
-    label: 'Discord',
-    url: AppLinks.socialDiscord,
-    icon: SvgPicture.asset(AppAssets.aboutDiscord, width: 48, height: 48),
-  ),
-  (
     label: 'GitHub',
     url: AppLinks.socialGithub,
     icon: SvgPicture.asset(AppAssets.aboutGithub, width: 48, height: 48),
-  ),
-  (
-    label: 'Telegram',
-    url: AppLinks.socialTelegram,
-    icon: SvgPicture.asset(AppAssets.aboutTelegram, width: 48, height: 48),
   ),
 ];
 
