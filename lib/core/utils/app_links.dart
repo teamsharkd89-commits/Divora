@@ -29,7 +29,7 @@ class AppLinks {
   static const String githubReleasesWeb =
       'https://github.com/teamsharkd89-commits/Divora/releases';
   static const String playStoreWeb =
-      'https://github.com/teamsharkd89-commits/Divora/releases'  // Divora has no Play Store listing; point at GitHub releases instead;
+      'https://github.com/teamsharkd89-commits/Divora/releases'; // Divora has no Play Store listing; point at GitHub releases instead
 
   // About > Socials. Empty until the channels exist; empty links do nothing.
   static const String socialDiscord = '';  // upstream Discord removed
