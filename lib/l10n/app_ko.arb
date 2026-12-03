@@ -833,6 +833,7 @@
   "eqSongSpecificActive": "곡별 설정 사용 중",
   "eqUsingGlobalDefault": "전역 기본 설정 사용 중",
   "eqInteractiveGraphHint": "인터랙티브 그래프 (점을 위아래로 드래그)",
+  "eps": "EPs",
   "eq18BandHint": "18밴드 이퀄라이저 (가로로 스크롤)",
   "eqSongSpecific": "곡별",
   "eqGlobalDefault": "전역 기본값",

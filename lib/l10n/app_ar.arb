@@ -833,6 +833,7 @@
   "eqSongSpecificActive": "إعدادات خاصة بالأغنية مفعّلة",
   "eqUsingGlobalDefault": "يتم استخدام الإعدادات العامة الافتراضية",
   "eqInteractiveGraphHint": "رسم بياني تفاعلي (اسحب النقاط عموديًا)",
+  "eps": "EPs",
   "eq18BandHint": "معادل بـ 18 نطاقًا (مرّر أفقيًا)",
   "eqSongSpecific": "خاص بالأغنية",
   "eqGlobalDefault": "الافتراضي العام",

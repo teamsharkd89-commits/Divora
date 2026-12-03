@@ -833,6 +833,7 @@
   "eqSongSpecificActive": "この曲専用の設定が有効です",
   "eqUsingGlobalDefault": "全体のデフォルト設定を使用中",
   "eqInteractiveGraphHint": "インタラクティブグラフ (点を上下にドラッグ)",
+  "eps": "EPs",
   "eq18BandHint": "18 バンドイコライザー (左右にスクロール)",
   "eqSongSpecific": "曲ごと",
   "eqGlobalDefault": "全体のデフォルト",

@@ -46,6 +46,10 @@ class SongTile extends ConsumerWidget {
   final bool highlightTitle;
   final VoidCallback? onPlay;
 
+  /// Top Songs rows: show the song's play count after the title area.
+  /// Off everywhere else.
+  final bool showPlayCount;
+
   /// Supplies the queue a tap plays when [songs] is only part of it - a list
   /// still loading at app start. Null plays [songs].
   final Future<List<Song>> Function()? resolveQueue;
@@ -66,6 +70,7 @@ class SongTile extends ConsumerWidget {
     this.highlightTitle = false,
     this.onPlay,
     this.resolveQueue,
+    this.showPlayCount = false,
     super.key,
   });
 
@@ -409,6 +414,16 @@ class SongTile extends ConsumerWidget {
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (showPlayCount && song.playCount > 0) ...[
+                  Text(
+                    l10n.playsCount(song.playCount),
+                    style: AppFonts.jostStyle(
+                      color: Colors.white.withValues(alpha: 0.5),
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 if (isCollection) SongFavoriteButton(song: song),
                 IconButton(
                   padding: isCollection ? EdgeInsets.zero : null,

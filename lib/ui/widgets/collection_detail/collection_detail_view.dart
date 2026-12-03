@@ -10,6 +10,7 @@ import 'package:looper_player/core/utils/responsive.dart';
 import 'package:looper_player/ui/android/widgets/premium_section.dart';
 import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
 import 'package:looper_player/ui/widgets/common/optimized_image.dart';
+import 'package:looper_player/ui/widgets/common/home_design_kit.dart';
 import 'package:looper_player/ui/widgets/common/song_favorite_button.dart';
 import 'package:looper_player/ui/widgets/common/playlist_reorderable_listener.dart';
 import 'package:looper_player/ui/widgets/common/song_playback_overlay.dart';
@@ -25,9 +26,12 @@ import 'package:looper_player/features/playlists/presentation/widgets/playlist_a
 import 'package:looper_player/features/playlists/data/services/playlist_service.dart';
 import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/core/providers/navigation_provider.dart';
+import 'package:looper_player/core/providers/collection_navigation.dart';
+import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/l10n/app_localizations.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
 import 'package:looper_player/features/library/presentation/widgets/library_grids.dart';
+import 'package:looper_player/features/library/domain/song_dedupe.dart';
 import 'package:looper_player/ui/widgets/sheets/edit_album_sheet.dart';
 import 'package:looper_player/ui/widgets/sheets/edit_artist_sheet.dart';
 import 'package:looper_player/core/services/haptics/app_haptics.dart';
@@ -62,6 +66,96 @@ enum CollectionSortOption {
   trackNumber,
 }
 
+/// The online artist page's Top Songs for [artistName], as online rows.
+/// Only the fallback for artists with no local play history: the Top Songs
+/// section maps them onto the local rows when the song is already in the
+/// library (see [findArtistPageTwin]), so tapping one plays the downloaded
+/// file when there is one. Empty — without any network call — when the
+/// name is empty, the device is offline, or the artist is not found online.
+final _artistOnlineTopSongsProvider =
+    FutureProvider.autoDispose.family<List<Song>, String>((ref, name) async {
+  if (name.isEmpty || !ref.watch(onlineActiveProvider)) return const [];
+  try {
+    final matches = await OnlineApi.searchCollections(
+      name,
+      CollectionKind.artist,
+    );
+    final lower = name.toLowerCase();
+    OnlineCollection? match;
+    for (final c in matches) {
+      if (c.title.toLowerCase() == lower) {
+        match = c;
+        break;
+      }
+    }
+    match ??= matches.isEmpty ? null : matches.first;
+    if (match == null) return const [];
+    final page = await ref.watch(
+      onlinePageProvider(onlinePageIdOf(match)).future,
+    );
+    return [for (final s in page.songs) s.toSong()];
+  } catch (e) {
+    LoggerHelper.write('_artistOnlineTopSongs failed', e);
+    return const [];
+  }
+});
+
+/// The artist page's Top Songs: the 5 most played songs in this library
+/// (plays, then most recently played, then title). With no play history
+/// yet, the online artist page's top songs — as the local rows when the
+/// song is already in the library — else the first 5 songs in the current
+/// order. A top song also appearing in its album under "Todas las
+/// canciones" is expected (as on Spotify); the duplicates removed by
+/// [dedupeArtistSongs] are repeats inside one list, not this overlap.
+List<Song> _topSongs(List<Song> songs, List<Song> onlineTop) {
+  final ranked = List<Song>.from(songs)
+    ..sort((a, b) {
+      final plays = b.playCount.compareTo(a.playCount);
+      if (plays != 0) return plays;
+      final aLast = a.lastPlayed ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bLast = b.lastPlayed ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final last = bLast.compareTo(aLast);
+      if (last != 0) return last;
+      return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+    });
+  if (ranked.any((s) => s.playCount > 0)) return ranked.take(5).toList();
+  final online = [
+    for (final online in onlineTop)
+      findArtistPageTwin(songs, online) ?? online,
+  ];
+  if (online.isNotEmpty) return online.take(5).toList();
+  return songs.take(5).toList();
+}
+
+/// Splits the artist's album groups into the release sections, by the
+/// tracks actually in the library: 1 track = single, 2–6 = EP, 7+ = album.
+/// Songs without an album stay out of the card rows — they have no release
+/// to show — and are listed under "Sencillos" in "Todas las canciones".
+/// The same release never lands in two sections.
+List<({String title, List<_AlbumGroup> groups})> _releaseSections(
+  List<_AlbumGroup> groups,
+  AppLocalizations l10n,
+) {
+  final albums = <_AlbumGroup>[];
+  final eps = <_AlbumGroup>[];
+  final singles = <_AlbumGroup>[];
+  for (final g in groups) {
+    if (g.album == null) continue;
+    if (g.songs.length >= 7) {
+      albums.add(g);
+    } else if (g.songs.length >= 2) {
+      eps.add(g);
+    } else {
+      singles.add(g);
+    }
+  }
+  return [
+    if (albums.isNotEmpty) (title: l10n.albums, groups: albums),
+    if (eps.isNotEmpty) (title: l10n.eps, groups: eps),
+    if (singles.isNotEmpty) (title: l10n.singles, groups: singles),
+  ];
+}
+
 class CollectionDetailView extends ConsumerWidget {
   final String title;
   final String? subtitle;
@@ -72,7 +166,11 @@ class CollectionDetailView extends ConsumerWidget {
   final Album? album;
   final Artist? artist;
 
-  const CollectionDetailView({
+  /// Anchor of the "Todas las canciones" section: "Ver todas" in Top Songs
+  /// scrolls to it.
+  final GlobalKey _allSongsKey = GlobalKey();
+
+  CollectionDetailView({
     super.key,
     required this.title,
     this.subtitle,
@@ -278,14 +376,25 @@ class CollectionDetailView extends ConsumerWidget {
         reactivePlaylist != null &&
         sortOption == CollectionSortOption.defaultOrder;
 
+    final isArtistPage = _isArtistPage(AppLocalizations.of(context)!);
+    // Artist pages: one row per song even when the same track lives on its
+    // album AND as a single — otherwise the page lists it twice, once
+    // under each (see dedupeArtistSongs).
+    if (isArtistPage && sortedSongs.isNotEmpty) {
+      sortedSongs = dedupeArtistSongs(sortedSongs);
+    }
+
     // Artist pages can list their songs under album headers. The flattened
     // grouped order is also the play order.
     final groupByAlbum =
         ref.watch(settingsProvider.select((s) => s.artistGroupByAlbum)) &&
-        _isArtistPage(AppLocalizations.of(context)!);
-    final albumGroups = groupByAlbum && sortedSongs.isNotEmpty
+        isArtistPage;
+    // Groups are computed for artist pages even when the flat list is
+    // shown: the Albums / EPs / Singles card rows need them.
+    final groupsForSections = isArtistPage && sortedSongs.isNotEmpty
         ? _groupByAlbum(sortedSongs, sortOption)
         : null;
+    final albumGroups = groupByAlbum ? groupsForSections : null;
     if (albumGroups != null) {
       sortedSongs = [for (final g in albumGroups) ...g.songs];
     }
@@ -300,7 +409,7 @@ class CollectionDetailView extends ConsumerWidget {
           ];
 
     final l10n = AppLocalizations.of(context)!;
-    final isArtist = _isArtistPage(l10n);
+    final isArtist = isArtistPage;
     final meta = _metaText(
       reactivePlaylist != null ? l10n.playlist : subtitleToRender,
       sortedSongs,
@@ -308,6 +417,16 @@ class CollectionDetailView extends ConsumerWidget {
       songsLoading: songsLoading,
     );
     final thumbnail = imageUrlToRender ?? artToRender;
+
+    // Top Songs for the artist page. The online list is watched on every
+    // collection page, but its provider returns [] without any network
+    // call when the name is empty or the device is offline.
+    final onlineTopSongsAsync = ref.watch(
+      _artistOnlineTopSongsProvider(isArtist ? titleToRender : ''),
+    );
+    final topSongs = isArtist && sortedSongs.isNotEmpty
+        ? _topSongs(sortedSongs, onlineTopSongsAsync.value ?? const [])
+        : const <Song>[];
 
     return Scaffold(
       // Not Colors.transparent - see the comment on CategoryDetailWrapper's
@@ -368,6 +487,74 @@ class CollectionDetailView extends ConsumerWidget {
                           ),
                         ),
                       ),
+                      if (isArtist && sortedSongs.isNotEmpty) ...[
+                        SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              HomeSectionHeader(
+                                title: l10n.topSongs,
+                                padding: const EdgeInsets.fromLTRB(
+                                  21,
+                                  15,
+                                  16,
+                                  12,
+                                ),
+                                trailing: HomeViewAllPill(
+                                  label: l10n.viewAll,
+                                  onTap: () {
+                                    final ctx = _allSongsKey.currentContext;
+                                    if (ctx != null) {
+                                      Scrollable.ensureVisible(
+                                        ctx,
+                                        duration: const Duration(
+                                          milliseconds: 450,
+                                        ),
+                                        curve: Curves.easeOutCubic,
+                                      );
+                                    }
+                                  },
+                                ),
+                              ),
+                              for (var i = 0; i < topSongs.length; i++)
+                                SongTile(
+                                  key: ValueKey(
+                                    ('top', topSongs[i].path, i),
+                                  ),
+                                  song: topSongs[i],
+                                  songs: topSongs,
+                                  l10n: l10n,
+                                  collectionIndex: i,
+                                  showPlayCount: true,
+                                ),
+                            ],
+                          ),
+                        ),
+                        if (groupsForSections != null)
+                          for (final section in _releaseSections(
+                            groupsForSections,
+                            l10n,
+                          ))
+                            SliverToBoxAdapter(
+                              child: _ArtistReleaseRow(
+                                title: section.title,
+                                groups: section.groups,
+                                artistName: titleToRender,
+                              ),
+                            ),
+                        SliverToBoxAdapter(
+                          key: _allSongsKey,
+                          child: HomeSectionHeader(
+                            title: l10n.allSongs,
+                            padding: const EdgeInsets.fromLTRB(
+                              21,
+                              24,
+                              16,
+                              4,
+                            ),
+                          ),
+                        ),
+                      ],
                       if (groupedItems != null)
                         SliverList(
                           delegate: SliverChildBuilderDelegate((context, i) {
@@ -488,6 +675,132 @@ class CollectionDetailView extends ConsumerWidget {
               ),
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+/// One horizontal card row of an artist page's releases: Albums, EPs or
+/// Singles. Cards are 140 px with cover, name and year + track count.
+class _ArtistReleaseRow extends ConsumerWidget {
+  const _ArtistReleaseRow({
+    required this.title,
+    required this.groups,
+    required this.artistName,
+  });
+
+  final String title;
+  final List<_AlbumGroup> groups;
+  final String artistName;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        HomeSectionHeader(
+          title: title,
+          padding: const EdgeInsets.fromLTRB(21, 20, 16, 12),
+        ),
+        SizedBox(
+          height: 196,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            itemCount: groups.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 14),
+            itemBuilder: (context, i) => _ArtistReleaseCard(
+              group: groups[i],
+              artistName: artistName,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One release card: tapping opens the album page — the stored Album row
+/// when one exists (same path as the Albums grid), else a collection page
+/// with exactly this group's songs.
+class _ArtistReleaseCard extends ConsumerWidget {
+  const _ArtistReleaseCard({required this.group, required this.artistName});
+
+  final _AlbumGroup group;
+  final String artistName;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final name = group.album ?? l10n.singles;
+    final details = [
+      if (group.year != null) '${group.year}',
+      l10n.songsCount(group.songs.length),
+    ].join(' • ');
+    return InkWell(
+      onTap: () async {
+        AppHaptics.light();
+        final albums = ref.read(albumsProvider).value ?? const <Album>[];
+        Album? album;
+        for (final a in albums) {
+          if (a.name.toLowerCase() == name.toLowerCase()) {
+            album = a;
+            break;
+          }
+        }
+        final navigation = ref.read(appNavigationProvider.notifier);
+        if (album != null) {
+          await navigation.showAlbum(
+            album,
+            unknownArtist: l10n.unknownArtist,
+          );
+        } else {
+          navigation.showCollection(
+            title: name,
+            subtitle: artistName,
+            art: group.artPath,
+            songs: group.songs,
+          );
+        }
+      },
+      borderRadius: BorderRadius.circular(12),
+      child: SizedBox(
+        width: 140,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: OptimizedImage(
+                imagePath: group.artPath,
+                width: 140,
+                height: 140,
+                fit: BoxFit.cover,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppFonts.jostStyle(
+                color: Colors.white,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              details,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppFonts.jostStyle(
+                color: Colors.white.withValues(alpha: 0.5),
+                fontSize: 12,
+              ),
+            ),
+          ],
         ),
       ),
     );

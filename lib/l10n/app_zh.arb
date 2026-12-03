@@ -833,6 +833,7 @@
   "eqSongSpecificActive": "当前歌曲的专属设置已生效",
   "eqUsingGlobalDefault": "正在使用全局默认设置",
   "eqInteractiveGraphHint": "交互式图表（上下拖动圆点）",
+  "eps": "EPs",
   "eq18BandHint": "18 段均衡器（左右滑动）",
   "eqSongSpecific": "单曲专属",
   "eqGlobalDefault": "全局默认",

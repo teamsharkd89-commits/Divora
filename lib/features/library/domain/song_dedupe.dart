@@ -103,3 +103,143 @@ String _cleanTitle(String t) => t
 
 String _cleanAlbum(String? album) =>
     (album ?? '').toLowerCase().replaceAll(RegExp(r'\s+'), ' ').trim();
+
+/// The grouping key for an album on the artist page. The raw tag is too
+/// fragile: the same record shows up as "No Hay Ángeles Aquí", "No Hay
+/// Angeles Aqui" (no accents) or "Alaska (Single)" vs "Alaska", and the
+/// page would split it into two album groups with the same songs in both.
+/// Accents, punctuation and edition tags in parentheses (single, EP,
+/// deluxe, remaster…) are noise for grouping — "En Vivo" and other
+/// meaningful tags are kept, so a live album still groups apart.
+String normalizeAlbumKey(String? album) {
+  var s = (album ?? '').trim().toLowerCase();
+  if (s.isEmpty) return '';
+  s = s.replaceAll(_editionParen, '');
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    final ch = s[i];
+    buf.write(_diacritics[ch] ?? ch);
+  }
+  return buf.toString().replaceAll(RegExp(r'[^a-z0-9]+'), '');
+}
+
+final _editionParen = RegExp(
+  r'\([^)]*\b(single|ep|deluxe|expanded|remaster(ed)?|anniversary|edition|explicit|clean)\b[^)]*\)',
+  caseSensitive: false,
+);
+
+const _diacritics = <String, String>{
+  'à': 'a', 'á': 'a', 'â': 'a', 'ã': 'a', 'ä': 'a', 'å': 'a',
+  'ā': 'a', 'ă': 'a', 'ą': 'a',
+  'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ē': 'e', 'ĕ': 'e',
+  'ė': 'e', 'ę': 'e', 'ě': 'e',
+  'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i', 'ĩ': 'i', 'ī': 'i',
+  'ĭ': 'i', 'į': 'i', 'ı': 'i',
+  'ò': 'o', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ö': 'o', 'ø': 'o',
+  'ō': 'o', 'ŏ': 'o', 'ő': 'o',
+  'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ũ': 'u', 'ū': 'u',
+  'ŭ': 'u', 'ů': 'u', 'ű': 'u', 'ų': 'u',
+  'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe',
+};
+
+/// One row per song on an ARTIST page — the display dedupe, on top of
+/// [dedupeSongs].
+///
+/// WHY: [dedupeSongs] deliberately keeps two rows when their album differs,
+/// because in the Songs list they may be different versions. On one artist
+/// page that is exactly the duplicate Daniel sees: the same track lives on
+/// its album AND as a single (or an EP), so the page lists it twice — once
+/// under the album, once under Singles — even though it is the same song.
+/// A different videoId alone never keeps both rows here: the `yt:` row and
+/// its downloaded file row are the same song too (see above).
+///
+/// Rule: same cleaned title + a shared credited artist + duration within
+/// 3 s when both are known. Genuinely different versions survive because
+/// their titles differ ("(Live)", "(Acoustic)" are not stripped by
+/// [_cleanTitle]) or their durations differ clearly.
+///
+/// Home: the kept copy is the one whose album holds the most songs on the
+/// page (the real album beats the single), then a file row over an online
+/// row (it plays offline), then the newest year. Tapping the kept row
+/// plays the downloaded file when one exists: an online row still resolves
+/// to its local twin (OnlinePlayback.localTwin) and keeps the downloaded
+/// check through its videoId.
+List<Song> dedupeArtistSongs(List<Song> songs) {
+  if (songs.length < 2) return songs;
+  // Album-group size per normalized album key: the "home" ranking.
+  final albumFreq = <String, int>{};
+  for (final s in songs) {
+    final key = normalizeAlbumKey(s.album);
+    if (key.isNotEmpty) albumFreq[key] = (albumFreq[key] ?? 0) + 1;
+  }
+  final byTitle = <String, List<Song>>{};
+  final kept = <Song>[];
+  for (final song in songs) {
+    final bucket = byTitle.putIfAbsent(_cleanTitle(song.title), () => []);
+    var twinIndex = -1;
+    for (var i = 0; i < bucket.length; i++) {
+      if (_sameSongIgnoringAlbum(bucket[i], song)) {
+        twinIndex = i;
+        break;
+      }
+    }
+    if (twinIndex < 0) {
+      bucket.add(song);
+      kept.add(song);
+      continue;
+    }
+    final keptTwin = bucket[twinIndex];
+    if (_prefersArtistCopy(song, keptTwin, albumFreq)) {
+      bucket[twinIndex] = song;
+      kept[kept.indexOf(keptTwin)] = song;
+    }
+  }
+  return kept;
+}
+
+/// Same song for the artist page, ignoring which album each row names.
+bool _sameSongIgnoringAlbum(Song a, Song b) {
+  if (_cleanTitle(a.title) != _cleanTitle(b.title)) return false;
+  final aArtists = creditedArtists(a).map((n) => n.toLowerCase()).toSet();
+  final bArtists = creditedArtists(b).map((n) => n.toLowerCase()).toSet();
+  if (aArtists.intersection(bArtists).isEmpty) return false;
+  final aDur = a.duration;
+  final bDur = b.duration;
+  if (aDur != null && bDur != null && (aDur - bDur).abs() > 3000) {
+    return false;
+  }
+  return true;
+}
+
+/// Whether [candidate] should replace [current] as the single copy of a
+/// song on the artist page.
+bool _prefersArtistCopy(
+  Song candidate,
+  Song current,
+  Map<String, int> albumFreq,
+) {
+  final cFreq = albumFreq[normalizeAlbumKey(candidate.album)] ?? 0;
+  final kFreq = albumFreq[normalizeAlbumKey(current.album)] ?? 0;
+  if (cFreq != kFreq) return cFreq > kFreq;
+  if (candidate.isRemote != current.isRemote) return !candidate.isRemote;
+  final cYear = candidate.year ?? 0;
+  final kYear = current.year ?? 0;
+  if (cYear != kYear) return cYear > kYear;
+  return false;
+}
+
+/// The local row for an online song (used to prefer the downloaded file
+/// when an online Top Songs list is shown): same video first, then the
+/// same song by title/artist/duration.
+Song? findArtistPageTwin(List<Song> local, Song online) {
+  final videoId = online.videoId;
+  if (videoId != null) {
+    for (final s in local) {
+      if (s.videoId == videoId) return s;
+    }
+  }
+  for (final s in local) {
+    if (_sameSongIgnoringAlbum(s, online)) return s;
+  }
+  return null;
+}

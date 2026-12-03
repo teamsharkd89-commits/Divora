@@ -24,9 +24,12 @@ class _AlbumGroup {
 /// last. Inside an album songs follow the track order, unless a title or
 /// duration sort is picked, which then applies within each album.
 List<_AlbumGroup> _groupByAlbum(List<Song> sorted, CollectionSortOption sort) {
+  // Group by NORMALIZED album key (see normalizeAlbumKey): the same record
+  // tagged "No Hay Ángeles Aquí", "No Hay Angeles Aqui" or "Alaska
+  // (Single)" is one group, not two, and its songs are not listed twice.
   final byAlbum = <String, List<Song>>{};
   for (final song in sorted) {
-    final key = song.album?.trim().toLowerCase() ?? '';
+    final key = normalizeAlbumKey(song.album);
     byAlbum.putIfAbsent(key, () => []).add(song);
   }
 
@@ -46,6 +49,23 @@ List<_AlbumGroup> _groupByAlbum(List<Song> sorted, CollectionSortOption sort) {
       });
     }
     final years = songs.map((s) => s.year).whereType<int>().where((y) => y > 0);
+    // Display name: the album spelling most songs in the group carry, so
+    // merged variants ("Alaska", "Alaska (Single)") show a single name.
+    final nameCounts = <String, int>{};
+    for (final s in songs) {
+      final name = s.album?.trim();
+      if (name != null && name.isNotEmpty) {
+        nameCounts[name] = (nameCounts[name] ?? 0) + 1;
+      }
+    }
+    String? displayAlbum = e.key.isEmpty ? null : songs.first.album;
+    var bestCount = 0;
+    for (final entry in nameCounts.entries) {
+      if (entry.value > bestCount) {
+        bestCount = entry.value;
+        displayAlbum = entry.key;
+      }
+    }
     return (
       key: e.key,
       songs: songs,
@@ -53,6 +73,7 @@ List<_AlbumGroup> _groupByAlbum(List<Song> sorted, CollectionSortOption sort) {
       art: songs
           .map((s) => s.artPath)
           .firstWhere((p) => p != null, orElse: () => null),
+      displayAlbum: displayAlbum,
     );
   }).toList();
 
@@ -67,14 +88,16 @@ List<_AlbumGroup> _groupByAlbum(List<Song> sorted, CollectionSortOption sort) {
             : b.year!.compareTo(a.year!);
       }
     }
-    return a.key.compareTo(b.key);
+    return (a.displayAlbum ?? '').toLowerCase().compareTo(
+      (b.displayAlbum ?? '').toLowerCase(),
+    );
   });
 
   var start = 0;
   return [
     for (final e in entries)
       _AlbumGroup(
-        album: e.key.isEmpty ? null : e.songs.first.album,
+        album: e.displayAlbum,
         year: e.year,
         artPath: e.art,
         songs: e.songs,

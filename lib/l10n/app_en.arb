@@ -1046,6 +1046,7 @@
   "eqSongSpecificActive": "Song-specific settings active",
   "eqUsingGlobalDefault": "Using global settings default",
   "eqInteractiveGraphHint": "INTERACTIVE GRAPH (DRAG DOTS VERTICALLY)",
+  "eps": "EPs",
   "eq18BandHint": "18-BAND EQUALIZER (SCROLL HORIZONTALLY)",
   "eqSongSpecific": "Song-Specific",
   "eqGlobalDefault": "Global Default",
