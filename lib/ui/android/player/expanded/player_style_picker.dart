@@ -9,6 +9,7 @@ import 'package:looper_player/core/providers/player_expand_provider.dart';
 import 'package:looper_player/core/services/haptics/app_haptics.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
 import 'package:looper_player/core/utils/motion.dart';
+import 'package:looper_player/features/artwork/data/animated_artwork_service.dart';
 import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
 import 'package:looper_player/l10n/app_localizations.dart';
 
@@ -313,6 +314,8 @@ class _PlayerStylePickerScreenState
               ],
             ),
             SizedBox(height: isLandscape ? 8 : 16),
+            _CanvasSwitch(style: _styles[_index]),
+            SizedBox(height: isLandscape ? 8 : 16),
             FilledButton.icon(
               onPressed: _save,
               style: FilledButton.styleFrom(
@@ -405,6 +408,58 @@ class _StylePreview extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Per-style canvas switch: whether animated artwork (Spotify canvas /
+/// Apple / YouTube motion) shows in the style being previewed. Stored in
+/// the same animated-artwork settings as the master motion switch
+/// (LocalJsonStore key `apple_animated_artworks_settings_v1`), one bool per
+/// style, default ON. Disabled while the master "Now Playing Artwork Motion"
+/// switch is off.
+class _CanvasSwitch extends ConsumerWidget {
+  final PlayerLayoutStyle style;
+
+  const _CanvasSwitch({required this.style});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final settings = ref.watch(animatedArtworkSettingsProvider);
+    final masterOn = settings.animateAlbumCover;
+    final enabled = settings.isAlbumCoverAnimated(style.name);
+    return Opacity(
+      opacity: masterOn ? 1.0 : 0.45,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text(
+            l10n.playerStyleCanvas,
+            style: AppFonts.jostStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Switch(
+            value: enabled,
+            onChanged: masterOn
+                ? (value) {
+                    ref
+                        .read(animatedArtworkSettingsProvider.notifier)
+                        .update(
+                          (curr) => curr.withAlbumCoverForStyle(
+                            style.name,
+                            value,
+                          ),
+                        );
+                  }
+                : null,
+          ),
+        ],
       ),
     );
   }

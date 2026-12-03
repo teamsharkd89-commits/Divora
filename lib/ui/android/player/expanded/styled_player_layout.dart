@@ -2627,7 +2627,10 @@ class _StyledArtworkImage extends ConsumerWidget {
     }
 
     final motionAsync = ref.watch(animatedArtworkForSongProvider(song));
-    final mediaSource = motionAsync.asData?.value?.bestSquareMedia;
+    // Square first (Apple/YouTube), then tall: a Spotify canvas is stored
+    // as urlTall only, so a square-only lookup never showed it in any style.
+    final mediaSource = motionAsync.asData?.value?.bestSquareMedia ??
+        motionAsync.asData?.value?.bestTallMedia;
     if (mediaSource == null) {
       return staticArt;
     }

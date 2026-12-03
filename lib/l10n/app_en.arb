@@ -410,6 +410,10 @@
   "playerStyleImmersive": "Immersive",
   "m3StyledIcons": "Styled control icons",
   "m3StyledIconsDesc": "Use the designed previous, play/pause and next icons of the other player styles",
+  "playerStyleCanvas": "Canvas",
+  "@playerStyleCanvas": {
+    "description": "Show animated artwork (canvas) in this player style"
+  },
   "playerStyleTitle": "{name} Style",
   "@playerStyleTitle": {
     "placeholders": {

@@ -301,9 +301,12 @@ abstract final class SpotifyWebPlayer {
 
   static Future<String?> _fetchText(String url) async {
     try {
+      // The web-player bundle is ~4 MB; give it 30 s so a slow mobile
+      // connection still reads the live TOTP secret instead of falling
+      // back to the stale pinned one.
       final res = await http
           .get(Uri.parse(url), headers: {'User-Agent': _userAgent})
-          .timeout(_tokenTimeout);
+          .timeout(const Duration(seconds: 30));
       if (res.statusCode != 200) return null;
       return utf8.decode(res.bodyBytes);
     } catch (_) {
@@ -456,6 +459,14 @@ abstract final class SpotifyCanvasAuth {
     if (data == null) return null;
     final token = data['accessToken']?.toString();
     if (res.statusCode != 200 || token == null || token.isEmpty) {
+      return null;
+    }
+    // An anonymous token can still search, but Spotify shows it no canvas
+    // and no library: never accept one as a signed-in session, or the Test
+    // would report the chain as working while every canvas lookup comes
+    // back empty.
+    if (data['isAnonymous'] == true) {
+      _lastMintRejected = true;
       return null;
     }
     final expires = data['accessTokenExpirationTimestampMs'];

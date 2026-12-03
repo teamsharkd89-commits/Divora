@@ -1521,6 +1521,26 @@ final animatedArtworkForSongProvider = FutureProvider.autoDispose
       final cached = AnimatedArtworkService.instance.getCachedSongSync(song);
       if (cached != null) {
         if (cached.hasMotion && playable(cached)) {
+          // A downloaded song cannot stream a URL-only entry offline: if
+          // the cached (album-key) entry has no local file, prefer a
+          // canvas already saved with a local file for this exact track
+          // (download-time Spotify canvases are stored under trackKey).
+          if (!song.isOnline &&
+              cached.localPathSquare == null &&
+              cached.localPathTall == null) {
+            final trackCached = await AnimatedArtworkService.instance
+                .getCached(SpotifyCanvasArtwork.trackKey(
+              song.artist ?? '',
+              song.title,
+            ));
+            if (trackCached != null &&
+                trackCached.hasMotion &&
+                playable(trackCached) &&
+                (trackCached.localPathSquare != null ||
+                    trackCached.localPathTall != null)) {
+              return trackCached;
+            }
+          }
           AnimatedArtworkService.instance._triggerBackgroundDownload(cached);
           return cached;
         }

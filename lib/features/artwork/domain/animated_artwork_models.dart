@@ -62,26 +62,44 @@ class AnimatedArtworkSettings {
     this.cacheLimitMB = AppDefaults.animatedArtworkCacheLimitMB,
   });
 
+  // Every PlayerLayoutStyle keeps its own key so a per-style canvas
+  // choice is real. Legacy names are folded in ('box' was renamed 'card');
+  // anything unknown still reads as 'classic'.
   static String normalizeStyle(String? style) => switch (style) {
+    'studio' => 'studio',
+    'vista' => 'vista',
+    'immersive' => 'immersive',
     'arc' => 'arc',
-    'linear' => 'linear',
     'card' || 'box' => 'card',
+    'disc' => 'disc',
+    'asymmetric' => 'asymmetric',
+    'fullbleed' => 'fullbleed',
+    'capsule' => 'capsule',
+    'm3wavy' => 'm3wavy',
+    'm3scallop' => 'm3scallop',
+    'm3clover' => 'm3clover',
+    'm3burst' => 'm3burst',
+    'linear' => 'linear',
+    'classic' => 'classic',
     _ => 'classic',
   };
 
+  // Master switch (animateAlbumCover) gates everything; a per-style entry
+  // only opts that style out (or back in). Styles without an entry follow
+  // the master, so the default is ON for every style.
   bool isAlbumCoverAnimated(String? style) {
+    if (!animateAlbumCover) return false;
     final key = normalizeStyle(style);
-    return animateAlbumCoverByStyle[key] ?? animateAlbumCover;
+    return animateAlbumCoverByStyle[key] ?? true;
   }
 
+  // Per-style choice only: the master switch is set through
+  // copyWith(animateAlbumCover: ...), never from here.
   AnimatedArtworkSettings withAlbumCoverForStyle(String? style, bool enabled) {
     final key = normalizeStyle(style);
     final updated = Map<String, bool>.from(animateAlbumCoverByStyle);
     updated[key] = enabled;
-    return copyWith(
-      animateAlbumCoverByStyle: updated,
-      animateAlbumCover: key == 'classic' ? enabled : animateAlbumCover,
-    );
+    return copyWith(animateAlbumCoverByStyle: updated);
   }
 
   AnimatedArtworkSettings copyWith({

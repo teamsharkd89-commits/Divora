@@ -1167,17 +1167,18 @@ class _AnimateAlbumCoverTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final style = ref.watch(settingsProvider.select((s) => s.playerStyle));
+    // Master switch: gates animated artwork in every player style.
+    // The per-style on/off lives in the Player Style picker.
     final s = ref.watch(animatedArtworkSettingsProvider);
     return _Switch(
       icon: LucideIcons.disc,
       title: 'Now Playing Artwork Motion',
       subtitle: 'Animate album cover on now playing screen when available',
-      value: s.isAlbumCoverAnimated(style),
+      value: s.animateAlbumCover,
       onChanged: (val) {
         ref
             .read(animatedArtworkSettingsProvider.notifier)
-            .update((curr) => curr.withAlbumCoverForStyle(style, val));
+            .update((curr) => curr.copyWith(animateAlbumCover: val));
       },
     );
   }

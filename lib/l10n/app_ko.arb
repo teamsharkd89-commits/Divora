@@ -2016,6 +2016,10 @@
   "playerStyleBlurBackgroundDesc": "Show blurred album artwork as background",
   "cardAccentColors": "Accent Colors",
   "cardAccentColorsDesc": "Color the active lyric line and progress bar with the accent color",
+  "playerStyleCanvas": "Canvas",
+  "@playerStyleCanvas": {
+    "description": "Show animated artwork (canvas) in this player style"
+  },
   "playerStyleTitle": "{name} 스타일",
   "@playerStyleTitle": {
     "placeholders": {
