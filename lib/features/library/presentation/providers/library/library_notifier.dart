@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:looper_player/features/library/data/scanner/scanner.dart';
+import 'package:looper_player/features/library/domain/song_dedupe.dart';
 import 'package:looper_player/features/library/domain/song_full_plays.dart';
 import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/features/library/data/services/artist_image_service.dart';
@@ -1207,6 +1208,10 @@ class Library extends _$Library {
   }
 
   void _applySongs(List<Song> songs) {
+    // One row per track (see song_dedupe): with "Show cached songs" on, a
+    // cached `yt:` row and its downloaded file row would otherwise both
+    // appear in the Songs list.
+    songs = dedupeSongs(songs);
     if (state.sortStrategy == SongSortStrategy.fullPlays) {
       songs = List<Song>.of(songs)
         ..sort(
@@ -1215,7 +1220,11 @@ class Library extends _$Library {
               : compareByFullPlays,
         );
     }
-    state = state.copyWith(songs: songs, isInitialized: true);
+    state = state.copyWith(
+      songs: songs,
+      isInitialized: true,
+      totalSongCount: songs.length,
+    );
   }
 
   void _watchArtists() {

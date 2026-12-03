@@ -1,6 +1,7 @@
 import 'package:isar_community/isar.dart';
 import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/features/library/domain/artist_names.dart';
+import 'package:looper_player/features/library/domain/song_dedupe.dart';
 
 /// Keeps the Artist collection in step with the songs' artist tags (one
 /// entry per credited artist, see [ArtistNames]) and finds an artist's
@@ -81,7 +82,9 @@ class ArtistCatalog {
           .or()
           .artistEqualTo(ArtistNames.unknown, caseSensitive: false)
           .findAll();
-      return all.where((s) => ArtistNames.isUnknown(s.artist)).toList();
+      return dedupeSongs(
+        all.where((s) => ArtistNames.isUnknown(s.artist)).toList(),
+      );
     }
     final candidates = await songs
         .filter()
@@ -90,9 +93,13 @@ class ArtistCatalog {
         .titleContains(artistName, caseSensitive: false)
         .findAll();
     final names = await ArtistCatalog.names();
-    return candidates
-        .where((s) => names.credits(s.artist, s.title, artistName))
-        .toList();
+    // One row per track: a song played online leaves a `yt:` row and its
+    // download adds a file row for the same track (see song_dedupe).
+    return dedupeSongs(
+      candidates
+          .where((s) => names.credits(s.artist, s.title, artistName))
+          .toList(),
+    );
   }
 
   /// The artists credited on [song], main artists first.

@@ -650,6 +650,7 @@
   "approximatedSyncNoWordTimings": "Synchronisation approximative (sans minutage par mot)",
   "lyricsSyncHelp": "Aide à la synchronisation des paroles",
   "simpleModeLabel": "Mode simple",
+  "singles": "Singles",
   "advancedModeLabel": "Mode avancé",
   "tips": "Astuces",
   "gotIt": "Compris",

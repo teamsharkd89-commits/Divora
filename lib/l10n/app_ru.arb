@@ -650,6 +650,7 @@
   "approximatedSyncNoWordTimings": "Приблизительная синхронизация (без покадровой синхронизации слов)",
   "lyricsSyncHelp": "Справка по синхронизации текста песни",
   "simpleModeLabel": "Простой режим",
+  "singles": "Singles",
   "advancedModeLabel": "Расширенный режим",
   "tips": "Советы",
   "gotIt": "Понятно",

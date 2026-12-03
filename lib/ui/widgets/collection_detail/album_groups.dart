@@ -129,7 +129,7 @@ class _AlbumGroupHeader extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  group.album ?? l10n.unknownAlbum,
+                  group.album ?? l10n.singles,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppFonts.jostStyle(

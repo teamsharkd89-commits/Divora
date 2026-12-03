@@ -105,8 +105,12 @@ class SongTile extends ConsumerWidget {
         !ref.watch(onlineActiveProvider) &&
         !OnlineCache.instance.isCached(song.videoId ?? '');
 
-    // Downloaded badge (online songs only): the persisted set survives a
-    // restart; the live downloads state covers this session.
+    // Downloaded badge: for online rows the persisted videoId set survives
+    // a restart (the live downloads state covers this session); for local
+    // file rows there is no videoId, so a file inside a download folder
+    // counts as downloaded instead. Without this a downloaded song shows
+    // as two rows on its artist page — the `yt:` row with the badge and
+    // the file row without it — see song_dedupe.dart.
     final videoId = song.videoId;
     final downloadItem = videoId == null
         ? null
@@ -114,11 +118,14 @@ class SongTile extends ConsumerWidget {
     final isDownloadingSong =
         downloadItem?.status == DownloadStatus.queued ||
         downloadItem?.status == DownloadStatus.downloading;
+    final downloadDirs =
+        ref.watch(downloadFoldersProvider).valueOrNull ?? const <String>{};
     final isDownloadedSong =
-        song.isOnline &&
-        videoId != null &&
-        (downloadItem?.status == DownloadStatus.completed ||
-            ref.watch(downloadedVideoIdsProvider).contains(videoId));
+        (song.isOnline &&
+            videoId != null &&
+            (downloadItem?.status == DownloadStatus.completed ||
+                ref.watch(downloadedVideoIdsProvider).contains(videoId))) ||
+        (!song.isRemote && DownloadFolders.contains(song.path, downloadDirs));
 
     // The ListTile subtitle fills its column. Loosen those constraints so the
     // link only covers the smaller text, leaving row taps around it for Play.

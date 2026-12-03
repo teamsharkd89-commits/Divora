@@ -110,6 +110,14 @@ final downloadedVideoIdsProvider =
       DownloadedVideoIdsNotifier.new,
     );
 
+/// The folders downloads went to (persisted), for the downloaded badge on
+/// local file rows: a file row carries no videoId, so SongTile cannot use
+/// [downloadedVideoIdsProvider] for it, and [DownloadFolders.contains]
+/// answers whether its path sits inside a download folder.
+final downloadFoldersProvider = FutureProvider<Set<String>>((ref) async {
+  return DownloadFolders.all();
+});
+
 class DownloadedVideoIdsNotifier extends Notifier<Set<String>> {
   static const _key = 'downloaded_video_ids';
 
