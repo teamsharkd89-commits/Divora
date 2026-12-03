@@ -160,8 +160,8 @@ abstract final class SpotifyWebPlayer {
 
   static Future<SpotifyWebPlayerInfo?> _loadCache() async {
     try {
-      final raw = await LocalJsonStore.read<Map>(_cacheKey);
-      if (raw == null) return null;
+      final raw = await LocalJsonStore.read(_cacheKey);
+      if (raw is! Map) return null;
       final info = SpotifyWebPlayerInfo.fromJson(
         Map<String, dynamic>.from(raw),
       );
@@ -368,8 +368,10 @@ abstract final class SpotifyCanvasAuth {
   static bool _lastMintRejected = false;
   static bool _lastMintTimedOut = false;
 
-  static Future<String?> getCookie() async =>
-      LocalJsonStore.read<String>(_cookieKey);
+  static Future<String?> getCookie() async {
+    final raw = await LocalJsonStore.read(_cookieKey);
+    return raw is String ? raw : null;
+  }
 
   static Future<void> setCookie(String raw) async {
     var v = raw.trim();
@@ -586,8 +588,8 @@ abstract final class SpotifyCanvasAuth {
   }
 
   static Future<String> _deviceId() async {
-    final stored = await LocalJsonStore.read<String>(_deviceIdKey);
-    if (stored != null && stored.length == 32) return stored;
+    final stored = await LocalJsonStore.read(_deviceIdKey);
+    if (stored is String && stored.length == 32) return stored;
     final random = math.Random.secure();
     final id = List<int>.generate(16, (_) => random.nextInt(256))
         .map((b) => b.toRadixString(16).padLeft(2, '0'))
@@ -641,8 +643,8 @@ class SpotifyCanvasArtwork {
 
   static Future<bool> _isKnownMiss(String key) async {
     try {
-      final misses = await LocalJsonStore.read<Map>(_missesKey);
-      if (misses == null) return false;
+      final misses = await LocalJsonStore.read(_missesKey);
+      if (misses is! Map) return false;
       final until = misses[key];
       if (until is num &&
           DateTime.now().millisecondsSinceEpoch < until.toInt()) {
@@ -654,8 +656,8 @@ class SpotifyCanvasArtwork {
 
   static Future<void> _recordMiss(String key) async {
     try {
-      final misses = await LocalJsonStore.read<Map>(_missesKey);
-      final map = misses == null
+      final misses = await LocalJsonStore.read(_missesKey);
+      final map = misses is! Map
           ? <String, int>{}
           : Map<String, int>.from(
               misses.map((k, v) => MapEntry(k.toString(), (v as num).toInt())),
