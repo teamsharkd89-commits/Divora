@@ -2184,5 +2184,16 @@
   "m3StyledIcons": "样式化控制图标",
   "m3StyledIconsDesc": "使用其他播放器样式设计的上一首、播放/暂停和下一首图标",
   "sortTrackNumber": "音轨编号",
-  "thanksForUsingLooper": "用爱打造 · 感谢使用 Divora"
+  "thanksForUsingLooper": "用爱打造 · 感谢使用 Divora",
+  "ytMusic": "YouTube Music",
+  "onDevicePlaylists": "On this device",
+  "ytMusicListsHint": "Link your Google account to see your YouTube Music playlists here.",
+  "addedToYtPlaylist": "Added {added} songs to {name}",
+  "@addedToYtPlaylist": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}}},
+  "addedToYtPlaylistSkipped": "Added {added} songs to {name} · {skipped} have no YouTube Music version",
+  "@addedToYtPlaylistSkipped": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}, "skipped": {"type": "int"}}},
+  "ytPlaylistAddFailed": "Could not add songs to {name}. Check your connection and try again.",
+  "@ytPlaylistAddFailed": {"placeholders": {"name": {"type": "String"}}},
+  "ytPlaylistNotSignedIn": "Sign in with your Google account to add songs to YouTube Music playlists.",
+  "ytNoVideoIds": "These songs have no YouTube Music version, so they can't be added to that playlist."
 }

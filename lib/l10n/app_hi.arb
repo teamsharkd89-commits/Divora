@@ -2184,5 +2184,16 @@
   "m3StyledIcons": "स्टाइल्ड नियंत्रण आइकन",
   "m3StyledIconsDesc": "अन्य प्लेयर शैलियों के डिज़ाइन किए गए पिछला, प्ले/पॉज़ और अगला आइकन उपयोग करें",
   "sortTrackNumber": "ट्रैक नंबर",
-  "thanksForUsingLooper": "प्यार से बनाया गया · Divora उपयोग करने के लिए धन्यवाद"
+  "thanksForUsingLooper": "प्यार से बनाया गया · Divora उपयोग करने के लिए धन्यवाद",
+  "ytMusic": "YouTube Music",
+  "onDevicePlaylists": "On this device",
+  "ytMusicListsHint": "Link your Google account to see your YouTube Music playlists here.",
+  "addedToYtPlaylist": "Added {added} songs to {name}",
+  "@addedToYtPlaylist": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}}},
+  "addedToYtPlaylistSkipped": "Added {added} songs to {name} · {skipped} have no YouTube Music version",
+  "@addedToYtPlaylistSkipped": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}, "skipped": {"type": "int"}}},
+  "ytPlaylistAddFailed": "Could not add songs to {name}. Check your connection and try again.",
+  "@ytPlaylistAddFailed": {"placeholders": {"name": {"type": "String"}}},
+  "ytPlaylistNotSignedIn": "Sign in with your Google account to add songs to YouTube Music playlists.",
+  "ytNoVideoIds": "These songs have no YouTube Music version, so they can't be added to that playlist."
 }

@@ -2184,5 +2184,16 @@
   "m3StyledIcons": "Icone di controllo stilizzate",
   "m3StyledIconsDesc": "Usa le icone personalizzate precedente, riproduci/pausa e successivo degli altri stili del lettore",
   "sortTrackNumber": "Numero traccia",
-  "thanksForUsingLooper": "Fatto con amore · Grazie per aver usato Divora"
+  "thanksForUsingLooper": "Fatto con amore · Grazie per aver usato Divora",
+  "ytMusic": "YouTube Music",
+  "onDevicePlaylists": "On this device",
+  "ytMusicListsHint": "Link your Google account to see your YouTube Music playlists here.",
+  "addedToYtPlaylist": "Added {added} songs to {name}",
+  "@addedToYtPlaylist": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}}},
+  "addedToYtPlaylistSkipped": "Added {added} songs to {name} · {skipped} have no YouTube Music version",
+  "@addedToYtPlaylistSkipped": {"placeholders": {"added": {"type": "int"}, "name": {"type": "String"}, "skipped": {"type": "int"}}},
+  "ytPlaylistAddFailed": "Could not add songs to {name}. Check your connection and try again.",
+  "@ytPlaylistAddFailed": {"placeholders": {"name": {"type": "String"}}},
+  "ytPlaylistNotSignedIn": "Sign in with your Google account to add songs to YouTube Music playlists.",
+  "ytNoVideoIds": "These songs have no YouTube Music version, so they can't be added to that playlist."
 }

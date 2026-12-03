@@ -1,5 +1,24 @@
+import 'package:looper_player/core/utils/logger_helper.dart';
+import 'package:looper_player/features/microg/data/account_auth.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
+
+/// How many of the requested videos landed in a YouTube Music playlist.
+class OnlinePlaylistAddResult {
+  const OnlinePlaylistAddResult({required this.added, required this.failed});
+  final int added;
+  final int failed;
+}
+
+/// Thrown when adding to a YouTube Music playlist fails before any video
+/// could be added (not signed in, network, endpoint refusal).
+class OnlinePlaylistAddException implements Exception {
+  OnlinePlaylistAddException(this.message, {this.notSignedIn = false});
+  final String message;
+  final bool notSignedIn;
+  @override
+  String toString() => message;
+}
 
 /// YouTube Music reads. Search filter params verified November 2026.
 abstract final class OnlineApi {
@@ -303,5 +322,113 @@ abstract final class OnlineApi {
     return parseLyrics(
       await _it.music('browse', {'browseId': browseId}, automatic: true),
     );
+  }
+
+  /// Adds [videoIds] to a YouTube Music playlist ([collection] as shown in
+  /// the library). Only video ids are ever sent, never a fuzzy title match,
+  /// so the wrong song can never land in the playlist. Returns how many
+  /// videos were added and how many failed.
+  ///
+  /// Liked Music (`VLLM`/`LM`) is a system playlist that `edit_playlist`
+  /// cannot write: liking each video is what adds it there.
+  static Future<OnlinePlaylistAddResult> addToPlaylist(
+    OnlineCollection collection,
+    List<String> videoIds,
+  ) async {
+    if (videoIds.isEmpty) {
+      return const OnlinePlaylistAddResult(added: 0, failed: 0);
+    }
+    // The write must ride the linked Google account; an unsigned call
+    // would only fail at YouTube, so refuse early with a clear error.
+    if ((await AccountAuth.instance.headers()).isEmpty) {
+      throw OnlinePlaylistAddException(
+        'not signed in',
+        notSignedIn: true,
+      );
+    }
+    final browseId = collection.browseId;
+    if (browseId == 'VLLM' || browseId == 'LM') {
+      return _likeVideos(videoIds);
+    }
+    // User playlists arrive as "VLPL...": the endpoint wants the id
+    // without the "VL" prefix.
+    final playlistId =
+        browseId.startsWith('VL') ? browseId.substring(2) : browseId;
+    return _addVideosToPlaylist(playlistId, videoIds);
+  }
+
+  /// One `edit_playlist` call with an action per video; if the batch is
+  /// refused, retry video by video so one bad video does not lose the rest.
+  static Future<OnlinePlaylistAddResult> _addVideosToPlaylist(
+    String playlistId,
+    List<String> videoIds,
+  ) async {
+    try {
+      final res = await _it.music('browse/edit_playlist', {
+        'playlistId': playlistId,
+        'actions': [
+          for (final id in videoIds)
+            {'action': 'ACTION_ADD_VIDEO', 'addedVideoId': id},
+        ],
+      });
+      _checkEditStatus(res);
+      return OnlinePlaylistAddResult(added: videoIds.length, failed: 0);
+    } catch (e) {
+      LoggerHelper.write('OnlineApi: batch add to playlist failed', e);
+    }
+    var added = 0;
+    var failed = 0;
+    for (final id in videoIds) {
+      try {
+        final res = await _it.music('browse/edit_playlist', {
+          'playlistId': playlistId,
+          'actions': [
+            {'action': 'ACTION_ADD_VIDEO', 'addedVideoId': id},
+          ],
+        });
+        _checkEditStatus(res);
+        added++;
+      } catch (e) {
+        LoggerHelper.write('OnlineApi: add to playlist failed', e);
+        failed++;
+      }
+    }
+    if (added == 0) {
+      throw OnlinePlaylistAddException('add to playlist failed');
+    }
+    return OnlinePlaylistAddResult(added: added, failed: failed);
+  }
+
+  /// `edit_playlist` answers 200 even when it refuses: only an explicit
+  /// STATUS_SUCCEEDED counts as added.
+  static void _checkEditStatus(Map<String, dynamic> res) {
+    final status = res['status'];
+    if (status is String && status != 'STATUS_SUCCEEDED') {
+      throw InnerTubeException('edit_playlist: $status');
+    }
+  }
+
+  /// Likes each video, which is how a song joins the Liked Music playlist.
+  static Future<OnlinePlaylistAddResult> _likeVideos(
+    List<String> videoIds,
+  ) async {
+    var added = 0;
+    var failed = 0;
+    for (final id in videoIds) {
+      try {
+        await _it.music('like/like', {
+          'target': {'videoId': id},
+          'likeStatus': 'LIKE',
+        });
+        added++;
+      } catch (e) {
+        LoggerHelper.write('OnlineApi: like failed', e);
+        failed++;
+      }
+    }
+    if (added == 0) {
+      throw OnlinePlaylistAddException('like failed');
+    }
+    return OnlinePlaylistAddResult(added: added, failed: failed);
   }
 }
