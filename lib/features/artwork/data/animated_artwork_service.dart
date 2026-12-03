@@ -335,6 +335,134 @@ class AnimatedArtworkService {
     return art;
   }
 
+  /// Resolve the best motion artwork for a freshly downloaded song, with
+  /// a fixed chain that ignores the user's playback source setting:
+  /// Spotify canvas first (only when a cookie is stored), then a motion
+  /// video already cached for the song, then Apple, then the YouTube
+  /// video. The winning entry is saved under the song's own cache key,
+  /// so the downloaded song finds it offline.
+  ///
+  /// Returns null when nothing with motion was found, or when the mode
+  /// is `never` / the network is metered under `wifiOnly`.
+  Future<AnimatedArtwork?> resolveForDownload(
+    Song song, {
+    String? onlineVideoId,
+  }) async {
+    try {
+      final artist = (song.artist != null && song.artist!.isNotEmpty)
+          ? song.artist
+          : null;
+      final title = song.title.isNotEmpty ? song.title : null;
+      if (artist == null || title == null) return null;
+      if (!await isNetworkPermitted()) return null;
+      final key = keyForSong(song);
+
+      // 1. Spotify canvas first — a fresh lookup, not the shared cache
+      // (the shared cache may hold an Apple video from an earlier play).
+      if (await SpotifyCanvasAuth.getCookie() != null) {
+        final url = await SpotifyCanvasArtwork.findCanvasUrl(
+          key: key,
+          artist: artist,
+          title: title,
+          album: song.album,
+          duration: msDuration(song.duration),
+        );
+        if (url != null) {
+          final art = AnimatedArtwork(
+            key: key,
+            artist: artist,
+            album: song.album,
+            urlTall: url,
+            fetchedAt: DateTime.now().millisecondsSinceEpoch,
+            hasMotion: true,
+          );
+          await _saveCache(art);
+          return art;
+        }
+      }
+
+      // 2. A motion video already cached for this song (any source).
+      final cached = await getCached(key);
+      if (cached != null && cached.hasMotion) return cached;
+
+      // 3. Apple (catalog, then page scrape, then Tidal).
+      final apple = await resolveForSong(song);
+      if (apple != null && apple.hasMotion) return apple;
+
+      // 4. YouTube video. The downloaded local row does not carry the
+      // online video id, so the caller passes it in.
+      if (onlineVideoId != null && onlineVideoId.isNotEmpty) {
+        // videoId is derived from path ('yt:<id>'), so build the probe
+        // as an online row.
+        final probe = Song()
+          ..path = 'yt:$onlineVideoId'
+          ..duration = song.duration;
+        final yt = await YoutubeVideoArtwork.resolve(probe);
+        if (yt != null && yt.hasMotion) {
+          final art = AnimatedArtwork(
+            key: key,
+            artist: artist,
+            album: song.album,
+            urlSquare: yt.urlSquare,
+            urlTall: yt.urlTall,
+            urlWide: yt.urlWide,
+            fetchedAt: DateTime.now().millisecondsSinceEpoch,
+            hasMotion: true,
+          );
+          await _saveCache(art);
+          return art;
+        }
+      }
+      return null;
+    } catch (e) {
+      LoggerHelper.write('Download-time canvas resolve failed: $e');
+      return null;
+    }
+  }
+
+  /// Resolve the download-time canvas for [song] and fetch its video
+  /// files into the cache now, so the song plays its canvas offline.
+  /// Best effort: returns null on any failure, and never throws.
+  Future<AnimatedArtwork?> resolveAndCacheForDownload(
+    Song song, {
+    String? onlineVideoId,
+  }) async {
+    try {
+      final art =
+          await resolveForDownload(song, onlineVideoId: onlineVideoId);
+      if (art == null || !art.hasMotion) return null;
+      final downloaded = await downloadArtworkMediaForOffline(art);
+      // Even when the file could not be saved locally, the URL entry is
+      // already in the index, so playback can still use it while online.
+      return downloaded ?? art;
+    } catch (e) {
+      LoggerHelper.write('Offline canvas download failed: $e');
+      return null;
+    }
+  }
+
+  /// Download the video files of [artwork] into the cache now (square
+  /// and tall alike) and persist the local paths in the index. Unlike
+  /// the playback path, the tall video is always fetched here: a Spotify
+  /// canvas is tall-only. Returns the entry with local paths set, or
+  /// null when nothing could be saved locally.
+  Future<AnimatedArtwork?> downloadArtworkMediaForOffline(
+    AnimatedArtwork artwork,
+  ) async =>
+      _downloadArtworkMedia(artwork, forceTall: true);
+
+  /// A local file for [url], downloading it when needed. YouTube stream
+  /// URLs refuse whole-file downloads (googlevideo answers 403), so they
+  /// are fetched through the in-app range proxy instead.
+  Future<String?> _localFileForDownload(String url) async {
+    final yt = YoutubeVideoArtwork.infoFor(url);
+    if (yt != null) {
+      final proxy = await YoutubeVideoProxy.urlFor(url, yt.userAgent);
+      return localFileFor(proxy);
+    }
+    return localFileFor(url);
+  }
+
   /// Resolve animated artwork for artist / album / title metadata.
   Future<AnimatedArtwork?> resolveForMetadata({
     String? artist,
@@ -1049,7 +1177,7 @@ class AnimatedArtworkService {
     // Only download if network policy allows
     isNetworkPermitted().then((permitted) {
       if (!permitted) return;
-      _downloadArtworkMedia(artwork);
+      unawaited(_downloadArtworkMedia(artwork));
     });
   }
 
@@ -1216,44 +1344,59 @@ class AnimatedArtworkService {
         });
   }
 
-  Future<void> _downloadArtworkMedia(AnimatedArtwork artwork) async {
+  /// Download the video files of [artwork] into the cache and persist
+  /// the local paths in the index. Returns the entry with local paths
+  /// set, or null when no local file is available. With [forceTall] the
+  /// tall video is fetched even when immersiveBackground is off (the
+  /// download-time canvas path always wants the tall file: a Spotify
+  /// canvas is tall-only).
+  Future<AnimatedArtwork?> _downloadArtworkMedia(
+    AnimatedArtwork artwork, {
+    bool forceTall = false,
+  }) async {
     try {
-      bool modified = false;
       String? localSquare = artwork.localPathSquare;
       String? localTall = artwork.localPathTall;
+      if (localSquare != null && !File(localSquare).existsSync()) {
+        localSquare = null;
+      }
+      if (localTall != null && !File(localTall).existsSync()) {
+        localTall = null;
+      }
+      bool modified = false;
 
-      if (artwork.urlSquare != null &&
-          (localSquare == null || !File(localSquare).existsSync())) {
-        final downloaded = await localFileFor(artwork.urlSquare!);
+      if (artwork.urlSquare != null && localSquare == null) {
+        final downloaded = await _localFileForDownload(artwork.urlSquare!);
         if (downloaded != null) {
           localSquare = downloaded;
           modified = true;
         }
       }
 
-      // Download tall only when immersiveBackground setting is on (A10)
-      final wantTall =
+      // Download tall only when immersiveBackground setting is on (A10),
+      // or when the caller forces it (download-time canvas).
+      final wantTall = forceTall ||
           AnimatedArtworkSettingsNotifier.current.immersiveBackground;
-      if (wantTall &&
-          artwork.urlTall != null &&
-          (localTall == null || !File(localTall).existsSync())) {
-        final downloaded = await localFileFor(artwork.urlTall!);
+      if (wantTall && artwork.urlTall != null && localTall == null) {
+        final downloaded = await _localFileForDownload(artwork.urlTall!);
         if (downloaded != null) {
           localTall = downloaded;
           modified = true;
         }
       }
 
-      if (modified) {
-        final updated = artwork.copyWith(
-          localPathSquare: localSquare,
-          localPathTall: localTall,
-        );
-        await _saveCache(updated);
-        await _evictCacheIfOverLimit();
-      }
+      if (localSquare == null && localTall == null) return null;
+      if (!modified) return artwork;
+      final updated = artwork.copyWith(
+        localPathSquare: localSquare,
+        localPathTall: localTall,
+      );
+      await _saveCache(updated);
+      await _evictCacheIfOverLimit();
+      return updated;
     } catch (e) {
       LoggerHelper.write('Background download for motion artwork error: $e');
+      return null;
     }
   }
 

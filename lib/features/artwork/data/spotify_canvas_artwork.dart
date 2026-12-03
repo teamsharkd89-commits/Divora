@@ -1,67 +1,406 @@
+// Spotify canvas artwork.
+//
+// The web player's /api/token endpoint is signed with a TOTP the web
+// player computes from a secret buried in its own JS bundle (see
+// kushagrasinghx/BitChord: web/extension/lib/spotify.ts and
+// web/docs/spotify-and-discord.md). A bare request with only the sp_dc
+// cookie is no longer answered with a token, so the mint below ports
+// BitChord's flow to Dart: read the web-player bundle, extract the
+// {secret, version} pair, compute the TOTP, and call /api/token with
+// reason=init&productType=web-player&totp&totpServer&totpVer. The old
+// unsigned request is kept only as a last-resort fallback.
+//
+// Track lookup and canvas lookup use the web player's own Pathfinder
+// queries first (api.spotify.com/v1/search answers the web player's token
+// with 429, signed in or not), with the v1 search and the canvaz cache as
+// fallbacks. A Client-Token (best effort) is sent alongside the bearer:
+// api.spotify.com and spclient both turn away requests that only carry
+// the access token with a 429.
+//
+// These are Spotify's unofficial endpoints; if Spotify changes them again
+// this can break. Nothing here ever logs the cookie or any token.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/artwork/domain/media_match.dart';
 
-/// Spotify Canvas as a moving-artwork source (unofficial endpoints, the
-/// user's own cookie — same idea as BitChord/BeDivine).
+const String _tag = 'SpotifyCanvas';
+const String _userAgent =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) '
+    'AppleWebKit/537.36 (KHTML, like Gecko) '
+    'Chrome/120.0.0.0 Safari/537.36';
+const Duration _tokenTimeout = Duration(seconds: 15);
+
+/// What the connection test found, so the settings UI can show the exact
+/// problem instead of one generic message for every failure.
+enum SpotifyTestResult {
+  /// No sp_dc cookie is stored (or the field is empty).
+  noCookie,
+
+  /// Spotify answered 401, or minted an anonymous token: the cookie is
+  /// expired or invalid.
+  rejected,
+
+  /// The request failed before Spotify answered (no internet, DNS, TLS...).
+  networkError,
+
+  /// Spotify (or the bundle CDN) did not answer in time.
+  timeout,
+
+  /// A token was minted: the cookie works.
+  ok,
+}
+
+/// The web player's bundle data needed to sign /api/token requests.
 ///
-/// Flow: the user pastes their `sp_dc` cookie (from a logged-in
-/// open.spotify.com session) once in Settings. We mint a short-lived
-/// access token from it, search the Spotify Web API for the track, then
-/// fetch its canvas loop from the canvaz cache. The cookie is stored in
-/// LocalJsonStore and is never logged, never put in a crash report, and
-/// only ever sent to Spotify's own endpoints.
+/// Read live from open.spotify.com (cached 12 h when complete, 30 min
+/// when partial) with the values BitChord published as fallbacks, so a
+/// bundle read failure degrades instead of breaking the mint outright.
+class SpotifyWebPlayerInfo {
+  const SpotifyWebPlayerInfo({
+    required this.clientVersion,
+    required this.secretVersion,
+    required this.secretCodes,
+    required this.hashes,
+    required this.complete,
+  });
+
+  /// e.g. '1.2.77.0'.
+  final String clientVersion;
+
+  /// The TOTP secret's version (sent as totpVer).
+  final int secretVersion;
+
+  /// The secret's character codes.
+  final List<int> secretCodes;
+
+  /// Pathfinder persisted-query hashes, keyed by operation name.
+  final Map<String, String> hashes;
+
+  /// True when the secret, the client version and every hash came from a
+  /// live bundle read (not from the pinned fallbacks).
+  final bool complete;
+
+  Map<String, dynamic> toJson() => {
+        'clientVersion': clientVersion,
+        'secretVersion': secretVersion,
+        'secretCodes': secretCodes,
+        'hashes': hashes,
+        'complete': complete,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      };
+
+  static SpotifyWebPlayerInfo? fromJson(Map<String, dynamic> json) {
+    try {
+      final codes = (json['secretCodes'] as List?)
+              ?.map((e) => (e as num).toInt())
+              .toList() ??
+          const <int>[];
+      final hashes = (json['hashes'] as Map?)
+              ?.map((k, v) => MapEntry(k.toString(), v.toString())) ??
+          const <String, String>{};
+      return SpotifyWebPlayerInfo(
+        clientVersion: json['clientVersion']?.toString() ?? '',
+        secretVersion: (json['secretVersion'] as num?)?.toInt() ?? 0,
+        secretCodes: codes,
+        hashes: Map<String, String>.from(hashes),
+        complete: json['complete'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+abstract final class SpotifyWebPlayer {
+  static const _cacheKey = 'spotify_web_player_v1';
+  static const _webPlayer = 'https://open.spotify.com';
+  static const _cdn = 'https://open.spotifycdn.com/cdn/build/web-player/';
+  static const _fallbackClientVersion = '1.2.77.0';
+
+  /// Pinned fallback from BitChord (web/extension/lib/spotify.ts
+  /// KNOWN_SECRET). The live secret is short-lived; the bundle read
+  /// replaces this whenever it succeeds.
+  static const _fallbackSecretVersion = 12;
+  static const _fallbackSecretCodes = <int>[
+    107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113,
+    41, 47,
+  ];
+
+  /// Pinned fallback Pathfinder hashes (BitChord KNOWN_HASHES).
+  static const _fallbackHashes = <String, String>{
+    'canvas':
+        '575138ab27cd5c1b3e54da54d0a7cc8d85485402de26340c2145f0f6bb5e7a9f',
+    'searchTracks':
+        'b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751',
+  };
+
+  static const _foundTtl = Duration(hours: 12);
+  static const _missedTtl = Duration(minutes: 30);
+
+  /// Read the bundle data, from the cache when fresh, live otherwise.
+  /// With [force] the cache is ignored (used after a totpVerExpired
+  /// answer, when the secret has rotated).
+  static Future<SpotifyWebPlayerInfo> read({bool force = false}) async {
+    if (!force) {
+      final cached = await _loadCache();
+      if (cached != null) return cached;
+    }
+    final info = await _readLive();
+    await _saveCache(info);
+    return info;
+  }
+
+  static Future<SpotifyWebPlayerInfo?> _loadCache() async {
+    try {
+      final raw = await LocalJsonStore.read<Map>(_cacheKey);
+      if (raw == null) return null;
+      final info = SpotifyWebPlayerInfo.fromJson(
+        Map<String, dynamic>.from(raw),
+      );
+      if (info == null) return null;
+      final at = (raw['at'] as num?)?.toInt() ?? 0;
+      final ttl = info.complete ? _foundTtl : _missedTtl;
+      if (DateTime.now().millisecondsSinceEpoch - at > ttl.inMilliseconds) {
+        return null;
+      }
+      return info;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _saveCache(SpotifyWebPlayerInfo info) async {
+    try {
+      await LocalJsonStore.write(_cacheKey, info.toJson());
+    } catch (_) {
+      // The cache is an optimisation; a failed write must not break minting.
+    }
+  }
+
+  /// The TOTP the web player computes from its secret: the secret's codes
+  /// XORed with (index % 33) + 9, joined as decimal digits, used as the
+  /// HMAC-SHA-1 key over the 30-second counter; the 31-bit dynamic
+  /// truncation, modulo 1_000_000, zero-padded to 6 digits.
+  static String totp(List<int> codes, int epochMs) {
+    final keyString = codes
+        .asMap()
+        .entries
+        .map((e) => (e.value ^ ((e.key % 33) + 9)).toString())
+        .join();
+    final key = utf8.encode(keyString);
+    final counter = (epochMs ~/ 1000) ~/ 30;
+    final counterBytes = Uint8List(8);
+    ByteData.sublistView(counterBytes).setUint64(0, counter);
+    final digest = Hmac(sha1, key).convert(counterBytes).bytes;
+    final offset = digest[digest.length - 1] & 0x0f;
+    final binary = ((digest[offset] & 0x7f) << 24) |
+        (digest[offset + 1] << 16) |
+        (digest[offset + 2] << 8) |
+        digest[offset + 3];
+    return (binary % 1000000).toString().padLeft(6, '0');
+  }
+
+  static Future<SpotifyWebPlayerInfo> _readLive() async {
+    var clientVersion = '';
+    var secretVersion = _fallbackSecretVersion;
+    var secretCodes = List<int>.from(_fallbackSecretCodes);
+    var secretFromBundle = false;
+    final hashes = Map<String, String>.from(_fallbackHashes);
+    final foundHashes = <String>{};
+    try {
+      final html = await _fetchText(_webPlayer);
+      if (html != null) {
+        final configMatch = RegExp(
+          r'<script id="appServerConfig" type="text/plain">([^<]+)</script>',
+        ).firstMatch(html);
+        if (configMatch != null) {
+          try {
+            final decoded = jsonDecode(
+              utf8.decode(base64Decode(configMatch.group(1)!)),
+            ) as Map?;
+            clientVersion = decoded?['clientVersion']?.toString() ?? '';
+          } catch (_) {
+            // Keep the fallback client version.
+          }
+        }
+        final bundleMatch = RegExp(
+          r'https://open\.spotifycdn\.com/cdn/build/web-player/web-player\.[0-9a-f]+\.js',
+        ).firstMatch(html);
+        if (bundleMatch != null) {
+          final bundle = await _fetchText(bundleMatch.group(0)!);
+          if (bundle != null) {
+            final secrets = _secretsIn(bundle);
+            if (secrets.isNotEmpty) {
+              secretVersion = secrets.first.version;
+              secretCodes = secrets.first.codes;
+              secretFromBundle = true;
+            }
+            var searchChunk = '';
+            final searchId = RegExp(r'(\d+):"xpui-routes-search"')
+                .firstMatch(bundle)
+                ?.group(1);
+            if (searchId != null) {
+              for (final m in RegExp('\\b$searchId:"([0-9a-f]{8})"')
+                  .allMatches(bundle)) {
+                final part = m.group(1)!;
+                final chunk = await _fetchText(
+                  '${_cdn}xpui-routes-search.$part.js',
+                );
+                if (chunk != null && chunk.isNotEmpty) {
+                  searchChunk = chunk;
+                  break;
+                }
+              }
+            }
+            for (final op in _fallbackHashes.keys) {
+              final hash = _queryHashIn(bundle, op) ??
+                  (searchChunk.isNotEmpty
+                      ? _queryHashIn(searchChunk, op)
+                      : null);
+              if (hash != null) {
+                hashes[op] = hash;
+                foundHashes.add(op);
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      LoggerHelper.write('$_tag: web player bundle read failed', e);
+    }
+    return SpotifyWebPlayerInfo(
+      clientVersion:
+          clientVersion.isEmpty ? _fallbackClientVersion : clientVersion,
+      secretVersion: secretVersion,
+      secretCodes: secretCodes,
+      hashes: hashes,
+      complete: secretFromBundle &&
+          clientVersion.isNotEmpty &&
+          foundHashes.length == _fallbackHashes.length,
+    );
+  }
+
+  static Future<String?> _fetchText(String url) async {
+    try {
+      final res = await http
+          .get(Uri.parse(url), headers: {'User-Agent': _userAgent})
+          .timeout(_tokenTimeout);
+      if (res.statusCode != 200) return null;
+      return utf8.decode(res.bodyBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static List<({int version, List<int> codes})> _secretsIn(String script) {
+    final out = <({int version, List<int> codes})>[];
+    final re = RegExp(
+      r"""\{secret:(['"])((?:\\.|(?!\1).)*)\1,version:(\d+)\}""",
+    );
+    for (final m in re.allMatches(script)) {
+      out.add((
+        version: int.parse(m.group(3)!),
+        codes: _unescapeJs(m.group(2)!).codeUnits.toList(),
+      ));
+    }
+    out.sort((a, b) => b.version.compareTo(a.version));
+    return out;
+  }
+
+  static String? _queryHashIn(String script, String operation) {
+    final re = RegExp(
+      '["\']$operation["\']\\s*,\\s*["\']query["\']\\s*,\\s*["\']([0-9a-f]{64})["\']',
+    );
+    return re.firstMatch(script)?.group(1);
+  }
+
+  static String _unescapeJs(String body) {
+    return body.replaceAllMapped(
+      RegExp(r'\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])'),
+      (m) {
+        final esc = m.group(1)!;
+        if (esc.startsWith('u')) {
+          final hex = esc.replaceAll(RegExp(r'[u{}]'), '');
+          return String.fromCharCode(int.parse(hex, radix: 16));
+        }
+        if (esc.startsWith('x')) {
+          return String.fromCharCode(int.parse(esc.substring(1), radix: 16));
+        }
+        const simple = {
+          'n': '\n',
+          'r': '\r',
+          't': '\t',
+          'b': '\b',
+          'f': '\f',
+          'v': '\v',
+          '0': '\0',
+        };
+        return simple[esc] ?? esc;
+      },
+    );
+  }
+}
+
+/// Spotify access-token minting from the user's sp_dc cookie.
+///
+/// The cookie is stored in LocalJsonStore (key spotify_canvas_sp_dc_v1)
+/// on the phone only. The cookie and every token are never logged.
 abstract final class SpotifyCanvasAuth {
   static const _cookieKey = 'spotify_canvas_sp_dc_v1';
-  static const _tag = 'SpotifyCanvasAuth';
+  static const _deviceIdKey = 'spotify_device_id_v1';
 
-  static const _userAgent =
-      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
-
-  static String? _cookie;
-  static bool _cookieLoaded = false;
   static String? _token;
   static int _tokenExpiresMs = 0;
+  static String? _clientId;
+  static String? _clientToken;
+  static int _clientTokenExpiresMs = 0;
 
-  /// The stored sp_dc cookie, or null when the user has not pasted one.
-  static Future<String?> getCookie() async {
-    if (!_cookieLoaded) {
-      final raw = await LocalJsonStore.read(_cookieKey);
-      if (raw is String && raw.trim().isNotEmpty) _cookie = raw.trim();
-      _cookieLoaded = true;
-    }
-    return _cookie;
-  }
+  /// Set by the last mint attempt, so the connection test can tell a
+  /// rejected cookie apart from a network failure.
+  static bool _lastMintRejected = false;
+  static bool _lastMintTimedOut = false;
 
-  /// Stores a pasted cookie. A pasted "sp_dc=<value>" pair is accepted
-  /// too, as is a trailing semicolon from a copied cookie header.
-  static Future<void> setCookie(String value) async {
-    var v = value.trim();
-    if (v.toLowerCase().startsWith('sp_dc=')) {
-      v = v.substring('sp_dc='.length).trim();
-    }
+  static Future<String?> getCookie() async =>
+      LocalJsonStore.read<String>(_cookieKey);
+
+  static Future<void> setCookie(String raw) async {
+    var v = raw.trim();
+    if (v.toLowerCase().startsWith('sp_dc=')) v = v.substring(6);
     final semi = v.indexOf(';');
-    if (semi >= 0) v = v.substring(0, semi).trim();
-    _cookie = v.isEmpty ? null : v;
-    _cookieLoaded = true;
-    _token = null;
-    _tokenExpiresMs = 0;
-    if (_cookie == null) {
+    if (semi >= 0) v = v.substring(0, semi);
+    v = v.trim();
+    final old = await getCookie();
+    if (old != v) {
+      _token = null;
+      _tokenExpiresMs = 0;
+      _clientId = null;
+      _clientToken = null;
+      _clientTokenExpiresMs = 0;
+    }
+    if (v.isEmpty) {
       await LocalJsonStore.delete(_cookieKey);
     } else {
-      await LocalJsonStore.write(_cookieKey, _cookie);
+      await LocalJsonStore.write(_cookieKey, v);
     }
   }
 
-  static Future<void> clearCookie() => setCookie('');
+  static Future<void> clearCookie() async {
+    _token = null;
+    _tokenExpiresMs = 0;
+    _clientId = null;
+    _clientToken = null;
+    _clientTokenExpiresMs = 0;
+    await LocalJsonStore.delete(_cookieKey);
+  }
 
-  /// A short-lived Spotify access token minted from the stored cookie,
-  /// or null when there is no cookie or it is rejected. Cached in memory
-  /// until shortly before it expires.
   static Future<String?> getToken({bool forceRefresh = false}) async {
     final cookie = await getCookie();
     if (cookie == null || cookie.isEmpty) return null;
@@ -71,35 +410,201 @@ abstract final class SpotifyCanvasAuth {
         now < _tokenExpiresMs - 60000) {
       return _token;
     }
-    try {
-      final res = await http
-          .get(
-            Uri.parse('https://open.spotify.com/api/token'),
-            headers: {
-              'Cookie': 'sp_dc=$cookie',
-              'User-Agent': _userAgent,
-            },
-          )
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) {
-        // A rejected cookie must not be retried on every song.
-        _token = null;
-        _tokenExpiresMs = 0;
+    _lastMintRejected = false;
+    _lastMintTimedOut = false;
+    final signed = await _mintSigned(cookie);
+    if (signed != null) {
+      _token = signed.token;
+      _tokenExpiresMs = signed.expiresAt;
+      _clientId = signed.clientId;
+      return _token;
+    }
+    // Last resort: the old unsigned request. Spotify has stopped
+    // answering it for most sessions, but keep the attempt in case a
+    // session still honours it.
+    final bare = await _mintBare(cookie);
+    if (bare != null) {
+      _token = bare.token;
+      _tokenExpiresMs = bare.expiresAt;
+      _clientId = bare.clientId;
+      return _token;
+    }
+    return null;
+  }
+
+  /// A token plus its expiry and the client id the token response carries.
+  static ({String token, int expiresAt, String? clientId})? _readToken(
+    http.Response res,
+  ) {
+    final data = _parseJson(res);
+    if (data == null) return null;
+    final token = data['accessToken']?.toString();
+    if (res.statusCode != 200 || token == null || token.isEmpty) {
+      return null;
+    }
+    final expires = data['accessTokenExpirationTimestampMs'];
+    return (
+      token: token,
+      expiresAt: expires is num
+          ? expires.toInt()
+          : DateTime.now().millisecondsSinceEpoch +
+              const Duration(hours: 1).inMilliseconds,
+      clientId: data['clientId']?.toString(),
+    );
+  }
+
+  /// The signed mint: TOTP from the web-player bundle, then
+  /// /api/token?reason=init&productType=web-player&totp&totpServer&totpVer.
+  /// A totpVerExpired answer re-reads the bundle once and retries.
+  static Future<({String token, int expiresAt, String? clientId})?>
+      _mintSigned(String cookie) async {
+    for (final force in [false, true]) {
+      try {
+        final player = await SpotifyWebPlayer.read(force: force);
+        final code = SpotifyWebPlayer.totp(
+          player.secretCodes,
+          DateTime.now().millisecondsSinceEpoch,
+        );
+        final uri = Uri.parse('${SpotifyWebPlayer._webPlayer}/api/token')
+            .replace(queryParameters: {
+          'reason': 'init',
+          'productType': 'web-player',
+          'totp': code,
+          'totpServer': code,
+          'totpVer': player.secretVersion.toString(),
+        });
+        final res = await http.get(uri, headers: {
+          'Cookie': 'sp_dc=$cookie',
+          'User-Agent': _userAgent,
+          'Referer': 'https://open.spotify.com/',
+          'App-Platform': 'WebPlayer',
+          'Accept': 'application/json',
+        }).timeout(_tokenTimeout);
+        final data = _parseJson(res);
+        if (data?['totpVerExpired'] != null && !force) continue;
+        if (res.statusCode == 401 || data?['isAnonymous'] == true) {
+          _lastMintRejected = true;
+          return null;
+        }
+        final minted = _readToken(res);
+        if (minted != null) return minted;
+        if (force) break;
+      } on TimeoutException {
+        _lastMintTimedOut = true;
+        return null;
+      } catch (e) {
+        LoggerHelper.write('$_tag: signed token mint failed', e);
         return null;
       }
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map?;
-      final token = data?['accessToken']?.toString();
-      final expires = data?['accessTokenExpirationTimestampMs'];
-      if (token == null || token.isEmpty) return null;
-      _token = token;
-      _tokenExpiresMs = expires is num
-          ? expires.toInt()
-          : now + const Duration(hours: 1).inMilliseconds;
-      return _token;
+    }
+    return null;
+  }
+
+  /// The old unsigned request (Cookie + User-Agent only). Kept as a
+  /// fallback in case Spotify still answers it for some sessions.
+  static Future<({String token, int expiresAt, String? clientId})?>
+      _mintBare(String cookie) async {
+    try {
+      final res = await http.get(
+        Uri.parse('${SpotifyWebPlayer._webPlayer}/api/token'),
+        headers: {
+          'Cookie': 'sp_dc=$cookie',
+          'User-Agent': _userAgent,
+          'Accept': 'application/json',
+        },
+      ).timeout(_tokenTimeout);
+      if (res.statusCode == 401) {
+        _lastMintRejected = true;
+        return null;
+      }
+      return _readToken(res);
+    } on TimeoutException {
+      _lastMintTimedOut = true;
+      return null;
     } catch (e) {
-      // A network error is not proof the cookie is bad: keep the cookie
-      // and let the next song try again. Never log the cookie or token.
       LoggerHelper.write('$_tag: token mint failed', e);
+      return null;
+    }
+  }
+
+  /// The client token the web player sends as the Client-Token header
+  /// alongside the bearer. Best effort: callers send the bearer alone
+  /// when this is unavailable.
+  static Future<String?> getClientToken() async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (_clientToken != null && now < _clientTokenExpiresMs - 30000) {
+      return _clientToken;
+    }
+    final token = await getToken();
+    if (token == null) return null;
+    final clientId = _clientId;
+    if (clientId == null || clientId.isEmpty) return null;
+    try {
+      final player = await SpotifyWebPlayer.read();
+      final deviceId = await _deviceId();
+      final res = await http
+          .post(
+            Uri.parse('https://clienttoken.spotify.com/v1/clienttoken'),
+            headers: {
+              'Accept': 'application/json',
+              // No charset suffix: clienttoken 400s on it.
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'client_data': {
+                'client_version': player.clientVersion,
+                'client_id': clientId,
+                'js_sdk_data': {
+                  'device_brand': 'unknown',
+                  'device_model': 'unknown',
+                  'os': 'android',
+                  'os_version': 'unknown',
+                  'device_id': deviceId,
+                  'device_type': 'smartphone',
+                },
+              },
+            }),
+          )
+          .timeout(_tokenTimeout);
+      if (res.statusCode != 200) return null;
+      final data = _parseJson(res);
+      if (data?['response_type'] != 'RESPONSE_GRANTED_TOKEN_RESPONSE') {
+        return null;
+      }
+      final granted = data?['granted_token'] as Map?;
+      final clientToken = granted?['token']?.toString();
+      if (clientToken == null || clientToken.isEmpty) return null;
+      final expiresAfter = granted?['expires_after_seconds'];
+      _clientToken = clientToken;
+      _clientTokenExpiresMs = now +
+          (expiresAfter is num ? expiresAfter.toInt() : 3600) * 1000;
+      return _clientToken;
+    } catch (e) {
+      LoggerHelper.write('$_tag: client token mint failed', e);
+      return null;
+    }
+  }
+
+  static Future<String> _deviceId() async {
+    final stored = await LocalJsonStore.read<String>(_deviceIdKey);
+    if (stored != null && stored.length == 32) return stored;
+    final random = math.Random.secure();
+    final id = List<int>.generate(16, (_) => random.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    await LocalJsonStore.write(_deviceIdKey, id);
+    return id;
+  }
+
+  static Map<String, dynamic>? _parseJson(http.Response res) {
+    try {
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+      return null;
+    } catch (_) {
       return null;
     }
   }
@@ -107,59 +612,67 @@ abstract final class SpotifyCanvasAuth {
   static void invalidateToken() {
     _token = null;
     _tokenExpiresMs = 0;
+    _clientToken = null;
+    _clientTokenExpiresMs = 0;
   }
 
-  /// Minting a token is the test: the endpoint only answers 200 with a
-  /// valid cookie.
-  static Future<bool> testConnection() async =>
-      await getToken(forceRefresh: true) != null;
+  static Future<SpotifyTestResult> testConnection() async {
+    final cookie = await getCookie();
+    if (cookie == null || cookie.isEmpty) {
+      return SpotifyTestResult.noCookie;
+    }
+    try {
+      final token = await getToken(forceRefresh: true);
+      if (token != null) return SpotifyTestResult.ok;
+      if (_lastMintRejected) return SpotifyTestResult.rejected;
+      if (_lastMintTimedOut) return SpotifyTestResult.timeout;
+      return SpotifyTestResult.networkError;
+    } on TimeoutException {
+      return SpotifyTestResult.timeout;
+    } catch (_) {
+      return SpotifyTestResult.networkError;
+    }
+  }
 }
 
-/// Finds a track's Spotify Canvas loop (mp4 URL) for artist/title/album.
-///
-/// A wrong track's canvas must never play over a song: candidates go
-/// through the same [strictMatch] as the Apple matcher, and the first
-/// strict match wins (Spotify search already orders by relevance).
-/// Clean misses are remembered for 2 days so a track without a canvas is
-/// not re-fetched on every play; lookup errors are not cached.
-abstract final class SpotifyCanvasArtwork {
-  static const _tag = 'SpotifyCanvasArtwork';
-  static const _missKey = 'spotify_canvas_misses_v1';
+class SpotifyCanvasArtwork {
+  static const _missesKey = 'spotify_canvas_misses_v1';
   static const _missTtl = Duration(days: 2);
 
-  static Map<String, dynamic>? _misses;
-  static bool _missesLoaded = false;
-
-  static Future<Map<String, dynamic>> _loadMisses() async {
-    if (!_missesLoaded) {
-      final raw = await LocalJsonStore.read(_missKey);
-      _misses = raw is Map ? Map<String, dynamic>.from(raw) : {};
-      _missesLoaded = true;
-    }
-    return _misses!;
-  }
-
   static Future<bool> _isKnownMiss(String key) async {
-    final misses = await _loadMisses();
-    final at = misses[key];
-    if (at is! int) return false;
-    if (DateTime.now().millisecondsSinceEpoch - at >
-        _missTtl.inMilliseconds) {
-      misses.remove(key);
-      return false;
-    }
-    return true;
+    try {
+      final misses = await LocalJsonStore.read<Map>(_missesKey);
+      if (misses == null) return false;
+      final until = misses[key];
+      if (until is num &&
+          DateTime.now().millisecondsSinceEpoch < until.toInt()) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
   }
 
   static Future<void> _recordMiss(String key) async {
-    final misses = await _loadMisses();
-    misses[key] = DateTime.now().millisecondsSinceEpoch;
-    while (misses.length > 500) misses.remove(misses.keys.first);
-    await LocalJsonStore.write(_missKey, misses);
+    try {
+      final misses = await LocalJsonStore.read<Map>(_missesKey);
+      final map = misses == null
+          ? <String, int>{}
+          : Map<String, int>.from(
+              misses.map((k, v) => MapEntry(k.toString(), (v as num).toInt())),
+            );
+      final now = DateTime.now().millisecondsSinceEpoch;
+      map.removeWhere((_, v) => now > v);
+      map[key] = now + _missTtl.inMilliseconds;
+      if (map.length > 500) {
+        final keys = map.keys.toList()..sort((a, b) => map[a]!.compareTo(map[b]!));
+        for (final k in keys.take(map.length - 500)) {
+          map.remove(k);
+        }
+      }
+      await LocalJsonStore.write(_missesKey, map);
+    } catch (_) {}
   }
 
-  /// The canvas mp4 URL for the track, or null: no cookie, no matching
-  /// track, no canvas, or a lookup error.
   static Future<String?> findCanvasUrl({
     required String key,
     required String artist,
@@ -170,9 +683,11 @@ abstract final class SpotifyCanvasArtwork {
     if (artist.trim().isEmpty || title.trim().isEmpty) return null;
     if (await _isKnownMiss(key)) return null;
     final token = await SpotifyCanvasAuth.getToken();
-    if (token == null) return null; // No cookie / rejected: silent.
-    final (trackId, searchAnswered) = await _searchTrack(
-      token: token,
+    if (token == null) return null;
+
+    // 1. Find the track: Pathfinder search first (v1/search answers the
+    // web player's token with 429), v1/search as a fallback.
+    var (trackId, searchAnswered) = await _searchTrackPathfinder(
       artist: artist,
       title: title,
       album: album,
@@ -180,14 +695,27 @@ abstract final class SpotifyCanvasArtwork {
     );
     if (!searchAnswered) return null;
     if (trackId == null) {
+      (trackId, searchAnswered) = await _searchTrackV1(
+        artist: artist,
+        title: title,
+        album: album,
+        duration: duration,
+        token: token,
+      );
+      if (!searchAnswered) return null;
+    }
+    if (trackId == null) {
       await _recordMiss(key);
       return null;
     }
-    final (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(
-      trackId,
-      token,
-    );
+
+    // 2. Fetch the canvas: Pathfinder first, then the canvaz cache.
+    var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
     if (!canvasAnswered) return null;
+    if (canvasUrl == null) {
+      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) return null;
+    }
     if (canvasUrl == null) {
       await _recordMiss(key);
       return null;
@@ -195,55 +723,188 @@ abstract final class SpotifyCanvasArtwork {
     return canvasUrl;
   }
 
-  /// (trackId, searchAnswered): id is null when nothing matched, and
-  /// answered is false when the search itself failed.
-  static Future<(String?, bool)> _searchTrack({
-    required String token,
+  /// One Pathfinder call. Returns the decoded body, or null when the
+  /// query could not be answered (network, 401 after one retry, or a
+  /// persisted-query hash the bundle no longer knows).
+  static Future<Map<String, dynamic>?> _gql(
+    String operation,
+    Map<String, dynamic> variables, {
+    bool retried = false,
+  }) async {
+    final token = await SpotifyCanvasAuth.getToken();
+    if (token == null) return null;
+    final player = await SpotifyWebPlayer.read();
+    final clientToken = await SpotifyCanvasAuth.getClientToken();
+    try {
+      final res = await http
+          .post(
+            Uri.parse('https://api-partner.spotify.com/pathfinder/v2/query'),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'Accept': 'application/json',
+              'Content-Type': 'application/json;charset=UTF-8',
+              'App-Platform': 'WebPlayer',
+              if (clientToken != null) 'Client-Token': clientToken,
+            },
+            body: jsonEncode({
+              'variables': variables,
+              'operationName': operation,
+              'extensions': {
+                'persistedQuery': {
+                  'version': 1,
+                  'sha256Hash': player.hashes[operation],
+                },
+              },
+            }),
+          )
+          .timeout(_tokenTimeout);
+      if (res.statusCode == 401 && !retried) {
+        SpotifyCanvasAuth.invalidateToken();
+        return _gql(operation, variables, retried: true);
+      }
+      final body = SpotifyCanvasAuth._parseJson(res);
+      final errors = (body?['errors'] as List?)
+              ?.map((e) => (e as Map?)?['message']?.toString() ?? '')
+              .toList() ??
+          const <String>[];
+      if (errors.any(
+              (m) => m.toLowerCase().contains('persistedquerynotfound')) &&
+          !retried) {
+        // The pinned hashes are stale: re-read the bundle and retry once.
+        await SpotifyWebPlayer.read(force: true);
+        return _gql(operation, variables, retried: true);
+      }
+      if (res.statusCode != 200 || body == null) return null;
+      if (errors.isNotEmpty && body['data'] == null) return null;
+      return body;
+    } catch (e) {
+      LoggerHelper.write('$_tag: pathfinder $operation failed', e);
+      return null;
+    }
+  }
+
+  /// Pathfinder searchTracks. Returns (trackId, answered). `answered`
+  /// is false only when the query itself failed (transient); a clean
+  /// answer with no strict match is (null, true) and becomes a miss.
+  static Future<(String?, bool)> _searchTrackPathfinder({
     required String artist,
     required String title,
     String? album,
     Duration? duration,
   }) async {
+    final root = await _gql('searchTracks', {
+      'searchTerm': '$artist $title'.trim(),
+      'offset': 0,
+      'limit': 10,
+      'numberOfTopResults': 5,
+      'includeAudiobooks': false,
+      'includePreReleases': false,
+      'includeAuthors': false,
+    });
+    if (root == null) return (null, false);
+    final items = (root['data']?['searchV2']?['tracksV2']?['items'] as List?)
+            ?.whereType<Map>() ??
+        const [];
+    for (final entry in items) {
+      final data = entry['item']?['data'] as Map?;
+      if (data == null) continue;
+      final uri = data['uri']?.toString() ?? '';
+      final rTitle = data['name']?.toString() ?? '';
+      final artists = (data['artists']?['items'] as List?)?.whereType<Map>() ??
+          const [];
+      final rArtist = artists
+          .map((a) => (a['profile'] as Map?)?['name']?.toString() ?? '')
+          .where((s) => s.isNotEmpty)
+          .join(', ');
+      final rAlbum = (data['albumOfTrack'] as Map?)?['name']?.toString() ?? '';
+      final durMs = (data['trackDuration']?['totalMilliseconds'] as num?) ??
+          (data['duration']?['totalMilliseconds'] as num?);
+      if (!strictMatch(
+        wantArtist: artist,
+        resultArtist: rArtist,
+        wantAlbum: album,
+        resultAlbum: rAlbum.isEmpty ? null : rAlbum,
+        wantTitle: title,
+        resultTitle: rTitle,
+        wantDuration: duration,
+        resultDuration: msDuration(durMs),
+      )) {
+        continue;
+      }
+      final id = uri.split(':').last;
+      if (id.isNotEmpty) return (id, true);
+    }
+    return (null, true);
+  }
+
+  /// Pathfinder canvas query. Returns (canvasUrl, answered).
+  static Future<(String?, bool)> _fetchCanvasPathfinder(
+    String trackId,
+  ) async {
+    final root = await _gql('canvas', {'trackUri': 'spotify:track:$trackId'});
+    if (root == null) return (null, false);
+    final url = root['data']?['trackUnion']?['canvas']?['url']?.toString();
+    if (url != null &&
+        url.startsWith('https://') &&
+        RegExp(r'\.mp4(?:[?#]|$)', caseSensitive: false).hasMatch(url)) {
+      return (url, true);
+    }
+    return (null, true);
+  }
+
+  /// v1/search fallback (kept: it still answers some sessions, and it is
+  /// what the previous release used).
+  static Future<(String?, bool)> _searchTrackV1({
+    required String artist,
+    required String title,
+    String? album,
+    Duration? duration,
+    required String token,
+  }) async {
     try {
-      final uri = Uri.parse('https://api.spotify.com/v1/search').replace(
-        queryParameters: {
-          'q': '$artist $title'.trim(),
-          'type': 'track',
-          'limit': '5',
-        },
-      );
-      Map<String, String> headers(String t) => {
-        'Authorization': 'Bearer $t',
-        'User-Agent': SpotifyCanvasAuth._userAgent,
-      };
-      var res = await http
-          .get(uri, headers: headers(token))
-          .timeout(const Duration(seconds: 8));
+      final clientToken = await SpotifyCanvasAuth.getClientToken();
+      final res = await http
+          .get(
+            Uri.https('api.spotify.com', '/v1/search', {
+              'q': '$artist $title'.trim(),
+              'type': 'track',
+              'limit': '5',
+            }),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'User-Agent': _userAgent,
+              'Accept': 'application/json',
+              if (clientToken != null) 'Client-Token': clientToken,
+            },
+          )
+          .timeout(_tokenTimeout);
       if (res.statusCode == 401) {
         SpotifyCanvasAuth.invalidateToken();
-        final fresh = await SpotifyCanvasAuth.getToken(forceRefresh: true);
+        final fresh = await SpotifyCanvasAuth.getToken();
         if (fresh == null) return (null, false);
-        res = await http
-            .get(uri, headers: headers(fresh))
-            .timeout(const Duration(seconds: 8));
+        return _searchTrackV1(
+          artist: artist,
+          title: title,
+          album: album,
+          duration: duration,
+          token: fresh,
+        );
       }
       if (res.statusCode == 429 || res.statusCode >= 500) {
         return (null, false);
       }
       if (res.statusCode != 200) return (null, false);
-      final data = jsonDecode(utf8.decode(res.bodyBytes)) as Map?;
+      final data = SpotifyCanvasAuth._parseJson(res);
       final items =
           (data?['tracks']?['items'] as List?)?.whereType<Map>() ?? const [];
       for (final item in items) {
         final rTitle = item['name']?.toString() ?? '';
-        final artists =
-            (item['artists'] as List?)?.whereType<Map>().toList() ?? const [];
+        final artists = (item['artists'] as List?)?.whereType<Map>() ?? const [];
         final rArtist = artists
             .map((a) => a['name']?.toString() ?? '')
             .where((s) => s.isNotEmpty)
             .join(', ');
         final rAlbum = (item['album'] as Map?)?['name']?.toString() ?? '';
-        final rDuration = msDuration(item['duration_ms']);
         if (!strictMatch(
           wantArtist: artist,
           resultArtist: rArtist,
@@ -252,54 +913,53 @@ abstract final class SpotifyCanvasArtwork {
           wantTitle: title,
           resultTitle: rTitle,
           wantDuration: duration,
-          resultDuration: rDuration,
+          resultDuration: msDuration(item['duration_ms']),
         )) {
           continue;
         }
-        final id = item['id']?.toString();
-        if (id != null && id.isNotEmpty) return (id, true);
+        final id = item['id']?.toString() ?? '';
+        if (id.isNotEmpty) return (id, true);
       }
       return (null, true);
     } catch (e) {
-      LoggerHelper.write('$_tag: track search failed', e);
+      LoggerHelper.write('$_tag: search failed', e);
       return (null, false);
     }
   }
 
-  /// (canvasUrl, answered): answered is false when the endpoint itself
-  /// failed, so a transient error is not recorded as "no canvas".
+  /// canvaz-cache fallback (kept: it still answers some sessions).
   static Future<(String?, bool)> _fetchCanvasUrl(
     String trackId,
     String token,
   ) async {
     try {
-      final uri = Uri.parse(
-        'https://spclient.wg.spotify.com/canvaz-cache/v0/canvases',
-      ).replace(queryParameters: {'ids': trackId});
-      Map<String, String> headers(String t) => {
-        'Authorization': 'Bearer $t',
-        'User-Agent': SpotifyCanvasAuth._userAgent,
-      };
-      var res = await http
-          .get(uri, headers: headers(token))
-          .timeout(const Duration(seconds: 8));
+      final clientToken = await SpotifyCanvasAuth.getClientToken();
+      final res = await http
+          .get(
+            Uri.https('spclient.wg.spotify.com',
+                '/canvaz-cache/v0/canvases', {'ids': trackId}),
+            headers: {
+              'Authorization': 'Bearer $token',
+              'User-Agent': _userAgent,
+              'Accept': 'application/json',
+              if (clientToken != null) 'Client-Token': clientToken,
+            },
+          )
+          .timeout(_tokenTimeout);
       if (res.statusCode == 401) {
         SpotifyCanvasAuth.invalidateToken();
-        final fresh = await SpotifyCanvasAuth.getToken(forceRefresh: true);
+        final fresh = await SpotifyCanvasAuth.getToken();
         if (fresh == null) return (null, false);
-        res = await http
-            .get(uri, headers: headers(fresh))
-            .timeout(const Duration(seconds: 8));
+        return _fetchCanvasUrl(trackId, fresh);
       }
       if (res.statusCode != 200) return (null, false);
-      final data = jsonDecode(utf8.decode(res.bodyBytes));
-      final list = data is Map
-          ? (data['canvases'] as List?) ?? const []
-          : (data is List ? data : const []);
-      for (final entry in list.whereType<Map>()) {
+      final data = SpotifyCanvasAuth._parseJson(res);
+      final canvases =
+          (data?['canvases'] as List?)?.whereType<Map>() ?? const [];
+      for (final c in canvases) {
         final url =
-            entry['canvasUrl']?.toString() ?? entry['url']?.toString();
-        if (url != null && url.isNotEmpty) return (url, true);
+            c['canvasUrl']?.toString() ?? c['url']?.toString() ?? '';
+        if (url.isNotEmpty) return (url, true);
       }
       return (null, true);
     } catch (e) {
@@ -309,22 +969,17 @@ abstract final class SpotifyCanvasArtwork {
   }
 }
 
-/// The stored sp_dc cookie, for the Settings field. Null while nothing is
-/// stored (or while it is still loading).
 class SpotifyCanvasCookieNotifier extends Notifier<String?> {
   @override
   String? build() {
-    _load();
+    SpotifyCanvasAuth.getCookie().then((v) {
+      if (v != state) state = v;
+    });
     return null;
   }
 
-  Future<void> _load() async {
-    final cookie = await SpotifyCanvasAuth.getCookie();
-    if (cookie != null) state = cookie;
-  }
-
-  Future<void> set(String value) async {
-    await SpotifyCanvasAuth.setCookie(value);
+  Future<void> set(String raw) async {
+    await SpotifyCanvasAuth.setCookie(raw);
     state = await SpotifyCanvasAuth.getCookie();
   }
 
@@ -333,11 +988,10 @@ class SpotifyCanvasCookieNotifier extends Notifier<String?> {
     state = null;
   }
 
-  /// Minting a token proves the stored cookie works.
-  Future<bool> test() => SpotifyCanvasAuth.testConnection();
+  Future<SpotifyTestResult> test() => SpotifyCanvasAuth.testConnection();
 }
 
 final spotifyCanvasCookieProvider =
     NotifierProvider<SpotifyCanvasCookieNotifier, String?>(
-      SpotifyCanvasCookieNotifier.new,
-    );
+  SpotifyCanvasCookieNotifier.new,
+);

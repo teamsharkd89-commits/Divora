@@ -14,6 +14,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
+import 'package:looper_player/features/artwork/data/animated_artwork_service.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
 import 'package:looper_player/features/library/data/scanner/scanner.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
@@ -380,6 +381,18 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
       // Remember it durably so the downloaded badge survives a restart.
       unawaited(
         ref.read(downloadedVideoIdsProvider.notifier).markDownloaded(id),
+      );
+      // Download the song's canvas too (Spotify → Apple → YouTube),
+      // best effort and in parallel: a canvas failure must never fail
+      // the song download. Playlist downloads use this same path, so
+      // they get the canvas behaviour automatically.
+      unawaited(
+        AnimatedArtworkService.instance
+            .resolveAndCacheForDownload(newSong, onlineVideoId: id)
+            .catchError((Object e) {
+          LoggerHelper.write('$_tag: canvas download failed', e);
+          return null;
+        }),
       );
     } catch (e) {
       LoggerHelper.write('$_tag: download failed for ${song.title}', e);

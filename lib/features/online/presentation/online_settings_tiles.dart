@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -976,10 +978,12 @@ class _SpotifyCanvasCookieTileState
   final _controller = TextEditingController();
   String _lastKnown = '';
   bool _testing = false;
-  bool? _testOk;
+  SpotifyTestResult? _testResult;
+  Timer? _saveTimer;
 
   @override
   void dispose() {
+    _saveTimer?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -1011,15 +1015,21 @@ class _SpotifyCanvasCookieTileState
                 : () async {
                     setState(() {
                       _testing = true;
-                      _testOk = null;
+                      _testResult = null;
                     });
-                    final ok = await ref
+                    // Save the field's current text FIRST: the test must
+                    // check what the user just pasted, not the previously
+                    // stored cookie.
+                    await ref
+                        .read(spotifyCanvasCookieProvider.notifier)
+                        .set(_controller.text);
+                    final result = await ref
                         .read(spotifyCanvasCookieProvider.notifier)
                         .test();
                     if (!context.mounted) return;
                     setState(() {
                       _testing = false;
-                      _testOk = ok;
+                      _testResult = result;
                     });
                   },
             child: Text(l10n.spotifyCanvasCookieTest),
@@ -1064,7 +1074,7 @@ class _SpotifyCanvasCookieTileState
                       await ref
                           .read(spotifyCanvasCookieProvider.notifier)
                           .set(text);
-                      if (mounted) setState(() => _testOk = null);
+                      if (mounted) setState(() => _testResult = null);
                     },
                   ),
                   IconButton(
@@ -1081,7 +1091,7 @@ class _SpotifyCanvasCookieTileState
                           .clear();
                       if (mounted) {
                         setState(() {
-                          _testOk = null;
+                          _testResult = null;
                           _lastKnown = '';
                         });
                       }
@@ -1090,13 +1100,26 @@ class _SpotifyCanvasCookieTileState
                 ],
               ),
             ),
+            onChanged: (v) {
+              // Auto-save as the user types (debounced), so a pasted
+              // value is never lost because Enter was never pressed.
+              _saveTimer?.cancel();
+              _saveTimer = Timer(const Duration(milliseconds: 800), () async {
+                if (!mounted) return;
+                await ref
+                    .read(spotifyCanvasCookieProvider.notifier)
+                    .set(v);
+                if (mounted) setState(() => _testResult = null);
+              });
+            },
             onSubmitted: (v) async {
+              _saveTimer?.cancel();
               await ref.read(spotifyCanvasCookieProvider.notifier).set(v);
-              if (mounted) setState(() => _testOk = null);
+              if (mounted) setState(() => _testResult = null);
             },
           ),
         ),
-        if (_testing || _testOk != null)
+        if (_testing || _testResult != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
             child: _testing
@@ -1106,17 +1129,32 @@ class _SpotifyCanvasCookieTileState
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : Text(
-                    _testOk == true
-                        ? l10n.spotifyCanvasConnected
-                        : l10n.spotifyCanvasNotConnected,
+                    _testMessage(l10n, _testResult!),
                     style: AppFonts.settingsStyle(
-                      color: _testOk == true ? Colors.green : Colors.white54,
+                      color: _testResult == SpotifyTestResult.ok
+                          ? Colors.green
+                          : Colors.white54,
                       fontSize: 12,
                     ),
                   ),
           ),
       ],
     );
+  }
+
+  String _testMessage(AppLocalizations l10n, SpotifyTestResult result) {
+    switch (result) {
+      case SpotifyTestResult.ok:
+        return l10n.spotifyCanvasConnected;
+      case SpotifyTestResult.noCookie:
+        return l10n.spotifyCanvasNoCookie;
+      case SpotifyTestResult.rejected:
+        return l10n.spotifyCanvasRejected;
+      case SpotifyTestResult.networkError:
+        return l10n.spotifyCanvasNetworkError;
+      case SpotifyTestResult.timeout:
+        return l10n.spotifyCanvasTimeout;
+    }
   }
 }
 
