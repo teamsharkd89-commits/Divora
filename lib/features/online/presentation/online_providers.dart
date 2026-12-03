@@ -8,11 +8,15 @@ import 'package:looper_player/core/motion/scroll_settler.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/microg/domain/auth_state.dart';
 import 'package:looper_player/features/microg/presentation/providers/auth_provider.dart';
+import 'package:looper_player/features/library/domain/models/models.dart';
 import 'package:looper_player/features/online/data/account_data_sync.dart';
 import 'package:looper_player/features/online/data/guest_feed_service.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
 import 'package:looper_player/features/online/data/offline_online_resolver.dart';
 import 'package:looper_player/features/online/data/online_api.dart';
+import 'package:looper_player/features/online/data/online_downloader.dart';
+import 'package:looper_player/features/online/data/online_page_cache.dart';
+import 'package:looper_player/features/online/data/online_playback.dart';
 import 'package:looper_player/features/online/data/online_settings.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
 import 'package:looper_player/features/online/data/recommendation_engine.dart';
@@ -711,9 +715,46 @@ final onlineSearchProvider =
       OnlineSearchNotifier.new,
     );
 
-/// An album, playlist or artist page.
+/// An album, playlist or artist page. When the network fetch fails and
+/// the page was opened online before, the cached page ([OnlinePage.cached])
+/// is returned instead, so the screen can still open offline; otherwise
+/// the error is rethrown.
 final onlinePageProvider = FutureProvider.autoDispose
-    .family<OnlinePage, String>((ref, browseId) => OnlineApi.page(browseId));
+    .family<OnlinePage, String>((ref, browseId) async {
+      try {
+        return await OnlineApi.page(browseId);
+      } catch (_) {
+        final cached = await OnlinePageCache.read(browseId);
+        if (cached != null) return cached;
+        rethrow;
+      }
+    });
+
+/// The downloaded local rows for a cached (offline) playlist page, in
+/// the playlist's own order: each cached song whose videoId is downloaded
+/// is resolved to its local library twin via [OnlinePlayback.localTwin].
+/// Songs with no downloaded twin are skipped. Never throws — [] on any
+/// failure, including no cached page at all.
+final offlinePageSongsProvider = FutureProvider.autoDispose
+    .family<List<Song>, String>((ref, browseId) async {
+      try {
+        // Watch first, synchronously: ref.watch after an await is not
+        // safe inside a provider build.
+        final downloaded = ref.watch(downloadedVideoIdsProvider);
+        final cached = await OnlinePageCache.read(browseId);
+        if (cached == null || cached.songs.isEmpty) return const [];
+        final seenPaths = <String>{};
+        final local = <Song>[];
+        for (final online in cached.songs) {
+          if (!downloaded.contains(online.videoId)) continue;
+          final twin = await OnlinePlayback.localTwin(online.toSong());
+          if (twin != null && seenPaths.add(twin.path)) local.add(twin);
+        }
+        return local;
+      } catch (_) {
+        return const [];
+      }
+    });
 
 class OnlineArtistForYou {
   const OnlineArtistForYou({

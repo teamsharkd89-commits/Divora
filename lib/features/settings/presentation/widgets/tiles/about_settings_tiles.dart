@@ -417,7 +417,7 @@ class MaintainersRow extends ConsumerWidget {
   }
 }
 
-/// Services and projects Looper's online lyrics rely on, credited in About on
+/// Services and projects Divora's online lyrics rely on, credited in About on
 /// both Android and desktop. None publish terms of use, so each gets a name,
 /// what it provides, its license where it has one, and a link.
 typedef LyricsCredit = ({String name, String description, String url});
@@ -812,7 +812,7 @@ class _AboutPatternPainter extends CustomPainter {
   final ui.Image image;
   final Animation<double> animation;
 
-  // The seamless repeating "Looper music" unit in about_pattern.png is 114x20px,
+  // The seamless repeating "Divora" unit in about_pattern.png is 114x20px,
   // starting at x=38. In the original design, the 708x314 asset was scaled by
   // 753.375 / 708 = 1.064089. Odd rows were staggered by 37px.
   static const _srcTileRect = Rect.fromLTWH(38, 0, 114, 20);

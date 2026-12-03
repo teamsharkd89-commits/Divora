@@ -1,4 +1,4 @@
-/// Centralized default settings and default orderings for Looper Music.
+/// Centralized default settings and default orderings for Divora.
 ///
 /// Modifying defaults here updates initial values across the entire application,
 /// including Isar database schemas, local JSON stores, fallback migrations,

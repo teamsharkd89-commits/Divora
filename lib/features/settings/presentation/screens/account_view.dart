@@ -442,7 +442,7 @@ class _HeroCard extends ConsumerWidget {
         color: kAccountCard,
         child: Stack(
           children: [
-            // Faint "Looper Music" watermark tiled behind the greeting.
+            // Faint "Divora" watermark tiled behind the greeting.
             Positioned.fill(
               child: OverflowBox(
                 maxWidth: 600,
@@ -455,7 +455,7 @@ class _HeroCard extends ConsumerWidget {
                     children: [
                       for (var i = 0; i < 40; i++)
                         Text(
-                          'Looper Music',
+                          'Divora',
                           style: AppFonts.jostStyle(
                             color: Colors.white.withValues(alpha: 0.02),
                             fontSize: 16,

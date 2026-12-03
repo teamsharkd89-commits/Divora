@@ -49,8 +49,10 @@ bool _isRasterAvatar(String fileName) {
 bool _isAvatarFile(String fileName) =>
     fileName.toLowerCase().endsWith('.svg') || _isRasterAvatar(fileName);
 
-/// The LOOPER PLAYER wordmark logo, and the same with PLAYER redrawn as
-/// MUSIC, shown in its place while online music is on.
+/// The DIVORA wordmark logo, and the same with an alternate wording,
+/// shown in its place while online music is on. Both are retired brand
+/// assets: they are no longer offered as avatar choices (see below) and
+/// any saved pick is migrated to the default avatar on load.
 const wordmarkLogoAsset = 'logo_full.svg';
 const onlineLogoAsset = 'logo_full_music.svg';
 
@@ -66,8 +68,9 @@ Future<List<String>> avatarAssets(Ref ref) async {
       .listAssets()
       .where((path) => path.startsWith(avatarAssetDir) && _isAvatarFile(path))
       .map((path) => path.substring(avatarAssetDir.length))
-      // Shown in place of the default logo while online is on, not a choice.
-      .where((name) => name != onlineLogoAsset)
+      // Retired wordmarks, not choices: the LOOPER MUSIC wordmark must
+      // never show on Home again. (The online variant was already hidden.)
+      .where((name) => name != onlineLogoAsset && name != wordmarkLogoAsset)
       .toList();
   files.sort((a, b) {
     if (a == defaultAvatarAsset) return -1;
@@ -237,7 +240,9 @@ class SelectedAvatar extends ConsumerWidget {
       ),
     );
     final accent = dynamicColor ? Theme.of(context).colorScheme.primary : null;
-    // The wordmark reads LOOPER MUSIC while online music is on.
+    // The retired wordmark can no longer be picked; if an older install
+    // still has it saved, the settings load migrates it to the default
+    // avatar, so the LOOPER MUSIC wordmark never renders here.
     final online =
         assetFileName == wordmarkLogoAsset && ref.watch(onlineActiveProvider);
     return AvatarIcon(

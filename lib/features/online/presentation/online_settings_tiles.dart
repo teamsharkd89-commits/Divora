@@ -808,7 +808,7 @@ class _DownloadDirTile extends ConsumerWidget {
       leading: const Icon(LucideIcons.folder),
       title: Text(l10n.downloadFolder, style: _title()),
       subtitle: Text(
-        s.downloadDir ?? 'Default (Music/Looper)',
+        s.downloadDir ?? 'Default (Music/Divora)',
         style: _sub(),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,

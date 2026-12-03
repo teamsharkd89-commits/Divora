@@ -254,7 +254,7 @@ class MyApp extends ConsumerWidget {
         ],
         scaffoldMessengerKey: scaffoldMessengerKey,
         debugShowCheckedModeBanner: false,
-        title: 'Looper Music',
+        title: 'Divora',
         color: Colors.transparent,
         scrollBehavior: const LooperScrollBehavior(),
         theme: ThemeData(

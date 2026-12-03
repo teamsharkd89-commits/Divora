@@ -60,32 +60,35 @@ class _OnlineCollectionScreenState
         widget.collection.subtitle?.toLowerCase().contains('subscriber') ==
             true;
 
+    // The spinner layout, reused while a cached page's downloaded songs
+    // resolve (same back button and spot as CollectionHeroBar once loaded).
+    Widget loadingBody() => Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+          child: SizedBox(
+            height: 48,
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: HeroRoundButton(
+                icon: LucideIcons.arrowLeft,
+                size: 40,
+                onTap: () => Navigator.of(context).maybePop(),
+              ),
+            ),
+          ),
+        ),
+        const Expanded(child: Center(child: CircularProgressIndicator())),
+      ],
+    );
+
     return Scaffold(
       backgroundColor: Theme.of(context).colorScheme.surface,
       // The hero runs under the status bar; loading / error keep the inset.
       body: SafeArea(
         top: !page.hasValue,
         child: page.when(
-          loading: () => Column(
-            children: [
-              // Same button and spot as CollectionHeroBar once loaded.
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-                child: SizedBox(
-                  height: 48,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: HeroRoundButton(
-                      icon: LucideIcons.arrowLeft,
-                      size: 40,
-                      onTap: () => Navigator.of(context).maybePop(),
-                    ),
-                  ),
-                ),
-              ),
-              const Expanded(child: Center(child: CircularProgressIndicator())),
-            ],
-          ),
+          loading: () => loadingBody(),
           error: (e, _) => Column(
             children: [
               // Same button and spot as CollectionHeroBar once loaded.
@@ -113,6 +116,16 @@ class _OnlineCollectionScreenState
                         textAlign: TextAlign.center,
                         style: AppFonts.jostStyle(color: Colors.white70),
                       ),
+                      if (widget.collection.kind ==
+                          CollectionKind.playlist)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Text(
+                            l10n.onlinePlaylistNeedsInternetOnce,
+                            textAlign: TextAlign.center,
+                            style: AppFonts.jostStyle(color: Colors.white70),
+                          ),
+                        ),
                       TextButton(
                         onPressed: () => isGenre
                             ? ref.invalidate(
@@ -132,7 +145,19 @@ class _OnlineCollectionScreenState
             ],
           ),
           data: (p) {
-            final songs = [for (final s in p.songs) s.toSong()];
+            // A cached page means the network fetch failed and the page
+            // is showing from disk: only its downloaded songs can play,
+            // resolved to their local library rows.
+            final isCached = p.cached;
+            final offlineSongs = isCached
+                ? ref.watch(
+                    offlinePageSongsProvider(widget.collection.browseId),
+                  )
+                : AsyncValue<List<Song>>.data(const <Song>[]);
+            if (isCached && offlineSongs.isLoading) return loadingBody();
+            final songs = isCached
+                ? (offlineSongs.valueOrNull ?? const <Song>[])
+                : [for (final s in p.songs) s.toSong()];
             final art = p.thumbnail ?? widget.collection.thumbnail;
             final title = p.title.isEmpty ? widget.collection.title : p.title;
             final subtitle = p.subtitle ?? widget.collection.subtitle;
@@ -227,7 +252,7 @@ class _OnlineCollectionScreenState
                                 },
                               ),
                             ],
-                            if (!isArtist && songs.isNotEmpty) ...[
+                            if (!isArtist && songs.isNotEmpty && !isCached) ...[
                               const SizedBox(width: 12),
                               _PlaylistDownloadButton(
                                 onlineSongs: p.songs,
@@ -245,6 +270,30 @@ class _OnlineCollectionScreenState
                         ),
                       ),
                     ),
+                    if (isCached)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(21, 12, 16, 4),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.wifi_off,
+                                size: 16,
+                                color: Colors.white70,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  l10n.offlinePlaylistDownloadedOnly,
+                                  style: AppFonts.jostStyle(
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
                     if (isArtist && songs.isNotEmpty)
                       SliverToBoxAdapter(
                         child: Column(
@@ -290,6 +339,21 @@ class _OnlineCollectionScreenState
                             ),
                             _ArtistSongPages(online: p.songs, songs: songs),
                           ],
+                        ),
+                      )
+                    else if (!isArtist && isCached && songs.isEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(21, 48, 21, 48),
+                          child: Center(
+                            child: Text(
+                              l10n.offlinePlaylistNoDownloads,
+                              textAlign: TextAlign.center,
+                              style: AppFonts.jostStyle(
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ),
                         ),
                       )
                     else if (!isArtist)

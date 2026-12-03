@@ -39,65 +39,74 @@ String cleanVersion(String? tag) {
   return match != null ? match.group(0)! : tag;
 }
 
-/// Extracts bullet points and clean changes from release notes.
-String parseChangelog(String rawNotes) {
-  if (rawNotes.trim().isEmpty) {
-    return 'General improvements and bug fixes.';
+/// One section of release notes: an optional header (a `##`/`###` line)
+/// plus its bullet items. The update sheet renders each header in lime
+/// with its items as bullets, so notes written with clear sections read
+/// at a glance instead of one flat block of text.
+class ChangelogSection {
+  const ChangelogSection({this.title, required this.items});
+
+  final String? title;
+  final List<String> items;
+}
+
+/// Splits raw release notes into sections. `##`/`###` lines become section
+/// headers (kept, emoji included); `-`, `*`, `•` and `1.` lines become
+/// items; any other non-empty line becomes an item of the current section.
+/// The `#` title line, images, tables, HTML, horizontal rules and the
+/// changelog/verify footers are skipped. Notes with no structure come back
+/// as one untitled section; empty notes come back as no sections at all.
+List<ChangelogSection> parseChangelog(String rawNotes) {
+  final sections = <ChangelogSection>[];
+  String? currentTitle;
+  var currentItems = <String>[];
+
+  void flush() {
+    if (currentItems.isNotEmpty) {
+      sections.add(ChangelogSection(title: currentTitle, items: currentItems));
+      currentItems = <String>[];
+    }
   }
 
-  // Look for "## What's New" or similar section if present
-  final whatsNewMatch = RegExp(
-    r'##\s*What(?:\x27|’)?s\s*New([\s\S]*?)(?=\r?\n##\s+[^#]|$)',
-    caseSensitive: false,
-  ).firstMatch(rawNotes);
-
-  final textToParse = whatsNewMatch != null
-      ? whatsNewMatch.group(1)!
-      : rawNotes;
-  final lines = textToParse.split('\n');
-  final items = <String>[];
-
-  for (var line in lines) {
-    line = line.trim();
+  for (var rawLine in rawNotes.split('\n')) {
+    var line = rawLine.trim();
     if (line.isEmpty) continue;
 
-    // Skip Markdown images, tables, html tags, and footer notes
+    // Section headers: `##` / `###` start a new section; the `#` title
+    // line (e.g. `# Divora 3.2.9`) is skipped — the version is already in
+    // the sheet header.
+    if (line.startsWith('#')) {
+      if (line.startsWith('##')) {
+        flush();
+        currentTitle = line.replaceFirst(RegExp(r'^#+\s*'), '').trim();
+        if (currentTitle.isEmpty) currentTitle = null;
+      }
+      continue;
+    }
+
+    // Skip Markdown images, tables, html tags, rules, and footer notes.
     if (line.startsWith('![') ||
         line.startsWith('<') ||
         line.startsWith('|') ||
-        line.startsWith('* **') ||
+        line == '---' ||
+        line == '***' ||
+        line == '___' ||
         line.toLowerCase().contains('full changelog') ||
         line.toLowerCase().contains('verify downloads')) {
       continue;
     }
 
-    // Skip section headers like ### New, ### Improved, ### Fixed
-    if (line.startsWith('#')) continue;
-
-    // Remove bullet prefixes: "- ", "* ", "• ", or numbered bullets
+    // Remove bullet prefixes: "- ", "* ", "• ", or numbered bullets.
     line = line
-        .replaceFirst(RegExp(r'^(?:[-*•]\s*|\d+\.\s*|[-*•]\s*\d+\.\s*)'), '')
+        .replaceFirst(RegExp(r'^(?:[-*•]\s*|\d+\.\s*)'), '')
         .trim();
+    // Bold markers read as plain text in the sheet; drop the markers.
+    line = line.replaceAll('**', '').trim();
 
-    if (line.isNotEmpty) {
-      items.add(line);
-    }
+    if (line.isNotEmpty) currentItems.add(line);
   }
-
-  if (items.isEmpty) {
-    final cleanLines = rawNotes
-        .replaceAll(RegExp(r'<[^>]*>'), '')
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty && !l.startsWith('#') && !l.startsWith('|'))
-        .toList();
-    if (cleanLines.isNotEmpty) {
-      return cleanLines.take(8).join('\n');
-    }
-    return 'General improvements and bug fixes.';
-  }
-
-  return items.join('\n');
+  flush();
+  return sections;
 }
 
 class ApkUpdateSheet extends ConsumerWidget {
@@ -130,9 +139,10 @@ class ApkUpdateSheet extends ConsumerWidget {
         ? cleanVersion(release?.tag)
         : displayVersion;
 
-    final changelogText = release != null && release.notes.isNotEmpty
-        ? parseChangelog(release.notes)
-        : 'General improvements and bug fixes.';
+    final parsedSections = parseChangelog(release?.notes ?? '');
+    final changelogSections = parsedSections.isEmpty
+        ? [ChangelogSection(items: [l10n.updateGeneralImprovements])]
+        : parsedSections;
 
     final isLandscape = Responsive.isLandscape(MediaQuery.sizeOf(context));
 
@@ -283,16 +293,65 @@ class ApkUpdateSheet extends ConsumerWidget {
                     ),
                     child: SingleChildScrollView(
                       physics: const LooperScrollPhysics(),
-                      child: Text(
-                        changelogText,
-                        style: AppFonts.familyStyle(
-                          AppFonts.stackSansText,
-                          fontSize: 15,
-                          fontWeight: FontWeight.normal,
-                          height: 1.6,
-                          color: Colors.white.withValues(alpha: 0.8),
-                          letterSpacing: -0.32,
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          for (
+                            var s = 0;
+                            s < changelogSections.length;
+                            s++
+                          ) ...[
+                            if (s > 0) const SizedBox(height: 14),
+                            if (changelogSections[s].title != null) ...[
+                              Text(
+                                changelogSections[s].title!,
+                                style: AppFonts.familyStyle(
+                                  AppFonts.stackSansText,
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: const Color(0xFFC0E200),
+                                  letterSpacing: -0.2,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            for (final item in changelogSections[s].items)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      '•',
+                                      style: AppFonts.familyStyle(
+                                        AppFonts.stackSansText,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.bold,
+                                        height: 1.5,
+                                        color: const Color(0xFFC0E200),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        item,
+                                        style: AppFonts.familyStyle(
+                                          AppFonts.stackSansText,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.normal,
+                                          height: 1.5,
+                                          color: Colors.white.withValues(
+                                            alpha: 0.8,
+                                          ),
+                                          letterSpacing: -0.32,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ],
                       ),
                     ),
                   ),

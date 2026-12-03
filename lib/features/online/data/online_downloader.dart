@@ -24,6 +24,7 @@ import 'package:looper_player/features/online/data/online_playback.dart';
 import 'package:looper_player/features/online/data/online_settings.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
 import 'package:looper_player/features/online/data/stream_resolver.dart';
+import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
 import 'package:looper_player/features/playback/data/lyrics_cache.dart';
 import 'package:looper_player/features/playback/data/lyrics_fetcher.dart';
 import 'package:isar_community/isar.dart';
@@ -368,6 +369,18 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
         await ArtistCatalog.syncInTxn();
       });
       await DownloadFolders.remember(dir.path);
+      // New downloads land in the effective download folder (Music/Divora
+      // by default): make sure it is a scan folder, the same way picking
+      // a folder in Settings adds it, so rescans keep finding them.
+      // Existing files stay where they are — nothing here moves, renames
+      // or deletes the old Music/Looper folder or its library rows.
+      final scanFolders = ref.read(settingsProvider).libraryFolders;
+      if (!scanFolders.contains(dir.path)) {
+        await ref.read(settingsProvider.notifier).updateLibraryFolders([
+          ...scanFolders,
+          dir.path,
+        ]);
+      }
       unawaited(
         enrichLibrary().catchError(
           (Object e) => LoggerHelper.write('$_tag: library read failed', e),
@@ -422,16 +435,16 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
   }
 
   /// Where downloads go when the folder works: the chosen folder, else
-  /// Music/Looper. Creates nothing.
+  /// Music/Divora. Creates nothing.
   static String preferredDownloadPath() {
     final chosen = OnlineSettingsNotifier.current.downloadDir?.trim();
     if (chosen != null && chosen.isNotEmpty) return chosen;
-    if (Platform.isAndroid) return '/storage/emulated/0/Music/Looper';
+    if (Platform.isAndroid) return '/storage/emulated/0/Music/Divora';
     final home =
         Platform.environment['HOME'] ??
         Platform.environment['USERPROFILE'] ??
         '';
-    return p.join(home, 'Music', 'Looper');
+    return p.join(home, 'Music', 'Divora');
   }
 
   static Future<Directory> getDownloadDirectory() async {
@@ -458,7 +471,7 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
     }
 
     if (Platform.isAndroid) {
-      final dir = Directory('/storage/emulated/0/Music/Looper');
+      final dir = Directory('/storage/emulated/0/Music/Divora');
       try {
         if (!dir.existsSync()) dir.createSync(recursive: true);
         return dir;
@@ -475,7 +488,7 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
           Platform.environment['HOME'] ??
           Platform.environment['USERPROFILE'] ??
           '';
-      final dir = Directory(p.join(home, 'Music', 'Looper'));
+      final dir = Directory(p.join(home, 'Music', 'Divora'));
       if (!dir.existsSync()) dir.createSync(recursive: true);
       return dir;
     }
@@ -574,7 +587,7 @@ String _mimeOf(Uint8List b) =>
 
 /// Folders downloads went to. The Downloads list, the library clean-up
 /// and taste scoring all ask here; on Android without All Files Access a
-/// download can land in the app's own music folder instead of Music/Looper.
+/// download can land in the app's own music folder instead of Music/Divora.
 abstract final class DownloadFolders {
   static const _key = 'online_download_dirs';
   static final Set<String> _dirs = {};

@@ -56,7 +56,7 @@ void main() {
     );
 
     expect(find.byType(AboutHeroCard), findsOneWidget);
-    expect(find.text('Looper Music'), findsOneWidget);
+    expect(find.text('Divora'), findsOneWidget);
 
     // Pump a few frames to verify animation ticks without error
     await tester.pump(const Duration(milliseconds: 100));

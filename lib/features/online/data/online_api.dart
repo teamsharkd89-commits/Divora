@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/microg/data/account_auth.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
+import 'package:looper_player/features/online/data/online_page_cache.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
 
 /// How many of the requested videos landed in a YouTube Music playlist.
@@ -233,7 +236,22 @@ abstract final class OnlineApi {
 
   /// An album, playlist or artist page, with a long playlist walked to its
   /// end (or [_maxPages]). A failed later page keeps what was loaded.
+  /// A successfully fetched page with songs is also saved to
+  /// [OnlinePageCache] (except artist overviews, whose browseId starts
+  /// with `UC`), so it can open offline later. Caching never breaks the
+  /// fetch: it runs unawaited and swallows its own errors.
   static Future<OnlinePage> page(
+    String browseId, {
+    bool automatic = false,
+  }) async {
+    final result = await _fetchPage(browseId, automatic: automatic);
+    if (result.songs.isNotEmpty && !browseId.startsWith('UC')) {
+      unawaited(OnlinePageCache.save(browseId, result).catchError((_) {}));
+    }
+    return result;
+  }
+
+  static Future<OnlinePage> _fetchPage(
     String browseId, {
     bool automatic = false,
   }) async {

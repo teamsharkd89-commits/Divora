@@ -228,7 +228,7 @@ class AudioService {
     // against.
     await player.setMediaSession(
       (current ?? const MediaSession()).copyWith(
-        appName: 'Looper Music',
+        appName: 'Divora',
         desktopEntry: 'looper_player',
         autoApplyPlaylistNavigation: false,
         actions: _sessionActions,
@@ -465,7 +465,7 @@ class AudioService {
           artwork: resolvedArtwork,
           duration: duration,
           isFavorite: isFavorite,
-          appName: 'Looper Music',
+          appName: 'Divora',
           desktopEntry: 'looper_player',
           autoApplyPlaylistNavigation: false,
           actions: _sessionActions,

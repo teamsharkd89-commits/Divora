@@ -199,11 +199,11 @@ class LoggerHelper {
       }
       final tmp = await getTemporaryDirectory();
       final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
-      final out = File('${tmp.path}/looper_logs_$stamp.txt');
+      final out = File('${tmp.path}/divora_logs_$stamp.txt');
       await out.writeAsString(buffer.toString(), flush: true);
       await Share.shareXFiles([
         XFile(out.path),
-      ], text: 'Looper Music Diagnostic Logs');
+      ], text: 'Divora Diagnostic Logs');
     } catch (e) {
       write('Failed to export logs', e);
     }
@@ -236,7 +236,7 @@ class LoggerHelper {
   static Future<String> saveCrashLog(String error, StackTrace? stack) async {
     final timestamp = DateTime.now().toIso8601String();
     final crashContent =
-        '=== LOOPER PLAYER CRASH REPORT ===\n'
+        '=== DIVORA CRASH REPORT ===\n'
         'Timestamp: $timestamp\n'
         'OS: ${Platform.operatingSystem} (${Platform.operatingSystemVersion})\n'
         'Error: $error\n'
@@ -256,7 +256,7 @@ class LoggerHelper {
       if (downloadDirPath != null) {
         final downloadDir = Directory(downloadDirPath);
         if (await downloadDir.exists()) {
-          final file = File('$downloadDirPath/looper_player_crash-logs.txt');
+          final file = File('$downloadDirPath/divora_crash-logs.txt');
           await file.writeAsString(
             crashContent,
             mode: FileMode.write,
@@ -274,7 +274,7 @@ class LoggerHelper {
       if (Platform.isAndroid) {
         final dir = await getExternalStorageDirectory();
         if (dir != null) {
-          final file = File('${dir.path}/looper_player_crash-logs.txt');
+          final file = File('${dir.path}/divora_crash-logs.txt');
           await file.writeAsString(
             crashContent,
             mode: FileMode.write,
@@ -290,7 +290,7 @@ class LoggerHelper {
     // Target 3: App Support Directory (Private, always works)
     try {
       final dir = await getApplicationSupportDirectory();
-      final file = File('${dir.path}/looper_player_crash-logs.txt');
+      final file = File('${dir.path}/divora_crash-logs.txt');
       await file.writeAsString(crashContent, mode: FileMode.write, flush: true);
       return file.path;
     } catch (e) {
@@ -305,7 +305,7 @@ class LoggerHelper {
       if (await file.exists()) {
         await Share.shareXFiles([
           XFile(file.path),
-        ], text: 'Looper Music Crash Log');
+        ], text: 'Divora Crash Log');
       }
     } catch (e) {
       write('Failed to share crash log', e);

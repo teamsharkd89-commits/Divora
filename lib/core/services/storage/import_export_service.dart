@@ -139,7 +139,7 @@ class ImportExportService {
 
       // 6. Write to temp directory
       final tempDir = await getTemporaryDirectory();
-      final file = File('${tempDir.path}/looper_player_backup.json');
+      final file = File('${tempDir.path}/divora_backup.json');
       await file.writeAsString(jsonStr);
       LoggerHelper.write(
         'ImportExportService: Serialised backup written to: ${file.path}',
@@ -148,7 +148,7 @@ class ImportExportService {
       // 7. Native Share
       await Share.shareXFiles([
         XFile(file.path),
-      ], subject: 'Looper Music Backup');
+      ], subject: 'Divora Backup');
       LoggerHelper.write(
         'ImportExportService: Shared backup file successfully.',
       );

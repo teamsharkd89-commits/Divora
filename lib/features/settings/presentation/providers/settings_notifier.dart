@@ -156,6 +156,14 @@ class Settings extends _$Settings {
         settings.homeRedesignV1 = true;
         needsSave = true;
       }
+      // The LOOPER wordmark avatars are retired: anyone still on one
+      // (picked after the redesign migration, or from an older install)
+      // moves to the default avatar, so LOOPER MUSIC never shows on Home.
+      if (settings.selectedAvatarAsset == 'logo_full.svg' ||
+          settings.selectedAvatarAsset == 'logo_full_music.svg') {
+        settings.selectedAvatarAsset = AppDefaults.selectedAvatarAsset;
+        needsSave = true;
+      }
       // Only run legacy defaults migration ONCE if settingsV3 is not yet set
       if (!settings.settingsV3) {
         if (settings.bgBrightness == 0.0) {

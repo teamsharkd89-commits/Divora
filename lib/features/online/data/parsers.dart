@@ -553,6 +553,7 @@ class OnlinePage {
     this.continuation,
     this.moreSongsBrowseId,
     this.moreSongsParams,
+    this.cached = false,
   });
   final String title;
   final String? subtitle;
@@ -562,6 +563,11 @@ class OnlinePage {
   final String? continuation;
   final String? moreSongsBrowseId;
   final String? moreSongsParams;
+
+  /// True when this page came from the on-disk page cache
+  /// ([OnlinePageCache]) because the network fetch failed, not from
+  /// YouTube Music. Only its downloaded songs can play.
+  final bool cached;
 }
 
 // ---------------------------------------------------------------- helpers
