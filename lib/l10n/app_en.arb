@@ -68,6 +68,7 @@
   "@allSongsEyebrow": {
     "description": "Small first line above \"Songs\" in the Songs tab title"
   },
+  "spotifyCanvasCanvasFailed": "Song found, but Spotify returned no canvas for it",
   "spotifyCanvasClear": "Clear",
   "spotifyCanvasConnected": "Connected to Spotify",
   "spotifyCanvasCookie": "Spotify canvas cookie",
@@ -80,6 +81,7 @@
   "spotifyCanvasRejected": "Spotify rejected the cookie — paste a fresh sp_dc from open.spotify.com",
   "spotifyCanvasTimeout": "Spotify did not answer in time — try again",
   "spotifyCanvasPaste": "Paste",
+  "spotifyCanvasSearchFailed": "Connected, but Spotify search did not answer — try again",
   "spotifyCanvasSourceDesc": "Spotify canvases as moving artwork (needs your sp_dc cookie below)",
   "yourLibraryEyebrow": "Your",
   "@yourLibraryEyebrow": {

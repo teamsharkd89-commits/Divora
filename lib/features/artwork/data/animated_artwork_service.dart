@@ -314,8 +314,18 @@ class AnimatedArtworkService {
       _triggerBackgroundDownload(cached);
       return cached;
     }
+    // Spotify canvases are per-track: key the lookup and the cache entry
+    // by track, not by album. An album key let one track's miss block the
+    // whole album, and one track's canvas stand in for every other track
+    // of the album.
+    final spotifyKey = SpotifyCanvasArtwork.trackKey(artist, title);
+    final spotifyCached = await getCached(spotifyKey);
+    if (spotifyCached != null && spotifyCached.hasMotion) {
+      _triggerBackgroundDownload(spotifyCached);
+      return spotifyCached;
+    }
     final url = await SpotifyCanvasArtwork.findCanvasUrl(
-      key: key,
+      key: spotifyKey,
       artist: artist,
       title: title,
       album: song.album,
@@ -323,7 +333,7 @@ class AnimatedArtworkService {
     );
     if (url == null) return null;
     final art = AnimatedArtwork(
-      key: key,
+      key: spotifyKey,
       artist: artist,
       album: song.album,
       urlTall: url,
@@ -360,8 +370,9 @@ class AnimatedArtworkService {
       // 1. Spotify canvas first — a fresh lookup, not the shared cache
       // (the shared cache may hold an Apple video from an earlier play).
       if (await SpotifyCanvasAuth.getCookie() != null) {
+        final spotifyKey = SpotifyCanvasArtwork.trackKey(artist, title);
         final url = await SpotifyCanvasArtwork.findCanvasUrl(
-          key: key,
+          key: spotifyKey,
           artist: artist,
           title: title,
           album: song.album,
@@ -369,7 +380,7 @@ class AnimatedArtworkService {
         );
         if (url != null) {
           final art = AnimatedArtwork(
-            key: key,
+            key: spotifyKey,
             artist: artist,
             album: song.album,
             urlTall: url,
@@ -1121,7 +1132,7 @@ class AnimatedArtworkService {
   /// Extracts the direct MP4 URL from an Apple Music master `.m3u8` manifest.
   /// ponytail: Parse standard HLS stream tags with minimal allocations.
   Future<String?> resolveDirectMp4Url(String m3u8Url) async {
-    if (m3u8Url.endsWith('.mp4')) return m3u8Url;
+    if (_isDirectMp4(m3u8Url)) return m3u8Url;
     try {
       final masterRes = await http
           .get(Uri.parse(m3u8Url), headers: {'User-Agent': _userAgent})
@@ -1321,12 +1332,20 @@ class AnimatedArtworkService {
     }
   }
 
+  /// True when [url] points straight at an mp4 file, query strings and
+  /// fragments ignored: a Spotify canvas URL like `…/x.mp4?token=…` is a
+  /// direct mp4, not an HLS manifest to parse.
+  static bool _isDirectMp4(String url) {
+    final path = Uri.tryParse(url)?.path.toLowerCase() ?? '';
+    return path.endsWith('.mp4');
+  }
+
   /// A cached copy of the motion video at [url] (mp4 or m3u8), downloaded
   /// once and shared by every caller; null when it can't be fetched.
   Future<String?> localFileFor(String url) {
     return _localFiles[url] ??=
         () async {
-          final mp4 = url.endsWith('.mp4') ? url : await directMp4For(url);
+          final mp4 = _isDirectMp4(url) ? url : await directMp4For(url);
           if (mp4 == null) return null;
           final dir = await _getCacheDir();
           final file = File(

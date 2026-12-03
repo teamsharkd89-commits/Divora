@@ -1154,6 +1154,10 @@ class _SpotifyCanvasCookieTileState
         return l10n.spotifyCanvasNetworkError;
       case SpotifyTestResult.timeout:
         return l10n.spotifyCanvasTimeout;
+      case SpotifyTestResult.searchFailed:
+        return l10n.spotifyCanvasSearchFailed;
+      case SpotifyTestResult.canvasFailed:
+        return l10n.spotifyCanvasCanvasFailed;
     }
   }
 }

@@ -39,7 +39,10 @@ const String _userAgent =
 const Duration _tokenTimeout = Duration(seconds: 15);
 
 /// What the connection test found, so the settings UI can show the exact
-/// problem instead of one generic message for every failure.
+/// problem instead of one generic message for every failure. The test
+/// verifies the whole chain, not just the token: after minting it runs a
+/// search + canvas lookup for a track known to have a canvas, so a green
+/// result means canvases will actually show during playback.
 enum SpotifyTestResult {
   /// No sp_dc cookie is stored (or the field is empty).
   noCookie,
@@ -54,7 +57,15 @@ enum SpotifyTestResult {
   /// Spotify (or the bundle CDN) did not answer in time.
   timeout,
 
-  /// A token was minted: the cookie works.
+  /// A token was minted, but the probe search did not return the probe
+  /// track: search itself is broken, not the cookie.
+  searchFailed,
+
+  /// The probe track was found, but no canvas URL came back for it.
+  canvasFailed,
+
+  /// A token was minted and the probe lookup found a canvas: the whole
+  /// chain (token, search, canvas) works.
   ok,
 }
 
@@ -386,6 +397,9 @@ abstract final class SpotifyCanvasAuth {
       _clientId = null;
       _clientToken = null;
       _clientTokenExpiresMs = 0;
+      // A new cookie means a new session: misses recorded under the old
+      // one may be stale, so blocked songs are retried at once.
+      await SpotifyCanvasArtwork.clearMisses();
     }
     if (v.isEmpty) {
       await LocalJsonStore.delete(_cookieKey);
@@ -625,10 +639,17 @@ abstract final class SpotifyCanvasAuth {
     }
     try {
       final token = await getToken(forceRefresh: true);
-      if (token != null) return SpotifyTestResult.ok;
-      if (_lastMintRejected) return SpotifyTestResult.rejected;
-      if (_lastMintTimedOut) return SpotifyTestResult.timeout;
-      return SpotifyTestResult.networkError;
+      if (token == null) {
+        if (_lastMintRejected) return SpotifyTestResult.rejected;
+        if (_lastMintTimedOut) return SpotifyTestResult.timeout;
+        return SpotifyTestResult.networkError;
+      }
+      // A token alone proves nothing about search or canvas — that is why
+      // the test used to pass while playback showed no canvas. A minted
+      // token also clears misses recorded while the lookup was broken, so
+      // blocked songs are retried at once instead of waiting out the TTL.
+      await SpotifyCanvasArtwork.clearMisses();
+      return SpotifyCanvasArtwork.probeChain();
     } on TimeoutException {
       return SpotifyTestResult.timeout;
     } catch (_) {
@@ -640,6 +661,62 @@ abstract final class SpotifyCanvasAuth {
 class SpotifyCanvasArtwork {
   static const _missesKey = 'spotify_canvas_misses_v1';
   static const _missTtl = Duration(days: 2);
+
+  /// Miss/cache key for ONE track: folded artist + title. Never the
+  /// album: an album key let one track's miss block the whole album, and
+  /// one track's canvas stand in for every other track of the album.
+  static String trackKey(String artist, String title) =>
+      'track:${titleKey(artist)}:${titleKey(title)}';
+
+  /// Drops every recorded Spotify miss, so songs blocked by earlier
+  /// failures are retried at once. Called when the cookie changes and
+  /// when the connection test mints a token.
+  static Future<void> clearMisses() async {
+    try {
+      await LocalJsonStore.delete(_missesKey);
+    } catch (_) {}
+  }
+
+  /// Verifies the whole search + canvas chain against a track known to
+  /// have a canvas ("Blinding Lights"). Returns which stage failed, or
+  /// ok when a canvas URL came back. Never consults or records misses.
+  static Future<SpotifyTestResult> probeChain() async {
+    const artist = 'The Weeknd';
+    const title = 'Blinding Lights';
+    const album = 'After Hours';
+    var (trackId, searchAnswered) = await _searchTrackPathfinder(
+      artist: artist,
+      title: title,
+      album: album,
+    );
+    if (!searchAnswered) {
+      final token = await SpotifyCanvasAuth.getToken();
+      if (token == null) return SpotifyTestResult.networkError;
+      (trackId, searchAnswered) = await _searchTrackV1(
+        artist: artist,
+        title: title,
+        album: album,
+        token: token,
+      );
+      if (!searchAnswered) return SpotifyTestResult.searchFailed;
+    }
+    if (trackId == null) return SpotifyTestResult.searchFailed;
+    var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
+    if (!canvasAnswered) {
+      final token = await SpotifyCanvasAuth.getToken();
+      if (token == null) return SpotifyTestResult.networkError;
+      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) return SpotifyTestResult.canvasFailed;
+    } else if (canvasUrl == null) {
+      final token = await SpotifyCanvasAuth.getToken();
+      if (token == null) return SpotifyTestResult.networkError;
+      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) return SpotifyTestResult.canvasFailed;
+    }
+    return canvasUrl != null
+        ? SpotifyTestResult.ok
+        : SpotifyTestResult.canvasFailed;
+  }
 
   static Future<bool> _isKnownMiss(String key) async {
     try {
@@ -675,28 +752,46 @@ class SpotifyCanvasArtwork {
     } catch (_) {}
   }
 
+  /// The canvas mp4 URL for the track, or null. [key] must be a per-track
+  /// key ([trackKey]): an album key would let one track's miss block the
+  /// whole album. A miss is recorded ONLY when the track was positively
+  /// identified and the canvas query cleanly answered "no canvas for this
+  /// track" — never when no track was identified, and never when a call
+  /// itself failed. Set [useMissCache]/[recordMiss] false to bypass the
+  /// miss logic (the connection-test probe).
   static Future<String?> findCanvasUrl({
     required String key,
     required String artist,
     required String title,
     String? album,
     Duration? duration,
+    bool useMissCache = true,
+    bool recordMiss = true,
   }) async {
     if (artist.trim().isEmpty || title.trim().isEmpty) return null;
-    if (await _isKnownMiss(key)) return null;
+    if (useMissCache && await _isKnownMiss(key)) return null;
     final token = await SpotifyCanvasAuth.getToken();
     if (token == null) return null;
 
-    // 1. Find the track: Pathfinder search first (v1/search answers the
-    // web player's token with 429), v1/search as a fallback.
+    // 1. Find the track: Pathfinder first; v1/search when Pathfinder
+    // does not answer at all (a clean no-match falls through to v1 too).
+    // A failed lookup proves nothing, so no miss is recorded for it.
     var (trackId, searchAnswered) = await _searchTrackPathfinder(
       artist: artist,
       title: title,
       album: album,
       duration: duration,
     );
-    if (!searchAnswered) return null;
-    if (trackId == null) {
+    if (!searchAnswered) {
+      (trackId, searchAnswered) = await _searchTrackV1(
+        artist: artist,
+        title: title,
+        album: album,
+        duration: duration,
+        token: token,
+      );
+      if (!searchAnswered) return null;
+    } else if (trackId == null) {
       (trackId, searchAnswered) = await _searchTrackV1(
         artist: artist,
         title: title,
@@ -706,20 +801,20 @@ class SpotifyCanvasArtwork {
       );
       if (!searchAnswered) return null;
     }
-    if (trackId == null) {
-      await _recordMiss(key);
-      return null;
-    }
+    if (trackId == null) return null;
 
-    // 2. Fetch the canvas: Pathfinder first, then the canvaz cache.
+    // 2. Fetch the canvas: Pathfinder first; the canvaz cache when
+    // Pathfinder does not answer at all.
     var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
-    if (!canvasAnswered) return null;
-    if (canvasUrl == null) {
+    if (!canvasAnswered) {
+      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) return null;
+    } else if (canvasUrl == null) {
       (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
       if (!canvasAnswered) return null;
     }
     if (canvasUrl == null) {
-      await _recordMiss(key);
+      if (recordMiss) await _recordMiss(key);
       return null;
     }
     return canvasUrl;
@@ -746,6 +841,8 @@ class SpotifyCanvasArtwork {
               'Accept': 'application/json',
               'Content-Type': 'application/json;charset=UTF-8',
               'App-Platform': 'WebPlayer',
+              'User-Agent': _userAgent,
+              'Referer': 'https://open.spotify.com/',
               if (clientToken != null) 'Client-Token': clientToken,
             },
             body: jsonEncode({
