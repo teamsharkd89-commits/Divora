@@ -119,7 +119,7 @@ class SongTile extends ConsumerWidget {
         downloadItem?.status == DownloadStatus.queued ||
         downloadItem?.status == DownloadStatus.downloading;
     final downloadDirs =
-        ref.watch(downloadFoldersProvider).valueOrNull ?? const <String>{};
+        ref.watch(downloadFoldersProvider).value ?? const <String>{};
     final isDownloadedSong =
         (song.isOnline &&
             videoId != null &&
