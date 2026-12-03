@@ -27,10 +27,20 @@ enum AnimatedArtworkSource {
 
   /// Apple's motion cover when there is one, else the YouTube video (the
   /// default).
-  appleThenYoutube;
+  appleThenYoutube,
 
-  bool get usesApple => this != youtube;
-  bool get usesYoutube => this != apple;
+  /// Spotify Canvas loops (needs the sp_dc cookie in Settings).
+  spotify,
+
+  /// Spotify Canvas when there is one, else the YouTube video.
+  spotifyThenYoutube;
+
+  bool get usesApple => this == apple || this == appleThenYoutube;
+  bool get usesYoutube =>
+      this == youtube ||
+      this == appleThenYoutube ||
+      this == spotifyThenYoutube;
+  bool get usesSpotify => this == spotify || this == spotifyThenYoutube;
 }
 
 class AnimatedArtworkSettings {

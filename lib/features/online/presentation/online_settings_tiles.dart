@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:looper_player/core/motion/app_routes.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
@@ -15,6 +16,7 @@ import 'package:looper_player/features/online/presentation/online_providers.dart
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/online/presentation/taste_profiles_screen.dart';
 import 'package:looper_player/features/artwork/data/animated_artwork_service.dart';
+import 'package:looper_player/features/artwork/data/spotify_canvas_artwork.dart';
 import 'package:looper_player/features/artwork/domain/animated_artwork_models.dart';
 import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
 import 'package:looper_player/features/settings/presentation/widgets/settings_widgets.dart';
@@ -103,10 +105,14 @@ List<Widget> animatedArtworkTiles(
   final artworkOn =
       ref.watch(animatedArtworkSettingsProvider.select((s) => s.mode)) !=
       AnimatedArtworkMode.never;
+  final source = ref.watch(
+    animatedArtworkSettingsProvider.select((s) => s.source),
+  );
   return [
     const _AnimatedArtworkModeTile(),
     if (artworkOn) ...[
       const _AnimatedArtworkSourceTile(),
+      if (source.usesSpotify) const _SpotifyCanvasCookieTile(),
       const _AnimateAlbumCoverTile(),
       // Studio follows the Immersive toggle too (its edge-to-edge artwork).
       if (classic) const _AmbientGlowTile(),
@@ -902,18 +908,21 @@ class _AnimatedArtworkModeTile extends ConsumerWidget {
   }
 }
 
-/// Apple motion covers, the song's YouTube Music video, or Apple then
-/// YouTube.
+/// Apple motion covers, the song's YouTube Music video, Spotify canvases,
+/// or one then the other.
 class _AnimatedArtworkSourceTile extends ConsumerWidget {
   const _AnimatedArtworkSourceTile();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
     final s = ref.watch(animatedArtworkSettingsProvider);
     String label(AnimatedArtworkSource src) => switch (src) {
       AnimatedArtworkSource.apple => 'Apple Music',
       AnimatedArtworkSource.youtube => 'YouTube video',
       AnimatedArtworkSource.appleThenYoutube => 'Apple, then YouTube',
+      AnimatedArtworkSource.spotify => 'Spotify',
+      AnimatedArtworkSource.spotifyThenYoutube => 'Spotify, then YouTube',
     };
     return ListTile(
       leading: const Icon(LucideIcons.clapperboard),
@@ -921,10 +930,12 @@ class _AnimatedArtworkSourceTile extends ConsumerWidget {
       subtitle: settingsDesc(
         context,
         Text(
-          s.source.usesYoutube
-              ? 'Online songs show their music video (muted, in time with '
-                    'the song when it matches). Uses more data.'
-              : 'Motion covers from Apple Music',
+          s.source.usesSpotify
+              ? l10n.spotifyCanvasSourceDesc
+              : s.source.usesYoutube
+                  ? 'Online songs show their music video (muted, in time with '
+                        'the song when it matches). Uses more data.'
+                  : 'Motion covers from Apple Music',
           style: _sub(),
         ),
       ),
@@ -944,6 +955,167 @@ class _AnimatedArtworkSourceTile extends ConsumerWidget {
               .update((curr) => curr.copyWith(source: src));
         },
       ),
+    );
+  }
+}
+
+
+/// Spotify Canvas cookie (sp_dc), shown only while the artwork source
+/// uses Spotify. The cookie is stored on-device and only ever sent to
+/// Spotify's own token endpoint.
+class _SpotifyCanvasCookieTile extends ConsumerStatefulWidget {
+  const _SpotifyCanvasCookieTile();
+
+  @override
+  ConsumerState<_SpotifyCanvasCookieTile> createState() =>
+      _SpotifyCanvasCookieTileState();
+}
+
+class _SpotifyCanvasCookieTileState
+    extends ConsumerState<_SpotifyCanvasCookieTile> {
+  final _controller = TextEditingController();
+  String _lastKnown = '';
+  bool _testing = false;
+  bool? _testOk;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final cookie = ref.watch(spotifyCanvasCookieProvider);
+    final stored = cookie ?? '';
+    if (stored != _lastKnown && _controller.text != stored) {
+      // Keep the field in sync when the stored cookie loads or changes
+      // elsewhere; never overwrite while the user is typing.
+      _controller.text = stored;
+      _lastKnown = stored;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          leading: const Icon(LucideIcons.music),
+          title: Text(l10n.spotifyCanvasCookie, style: _title()),
+          subtitle: settingsDesc(
+            context,
+            Text(l10n.spotifyCanvasCookieDesc, style: _sub()),
+          ),
+          trailing: TextButton(
+            onPressed: _testing
+                ? null
+                : () async {
+                    setState(() {
+                      _testing = true;
+                      _testOk = null;
+                    });
+                    final ok = await ref
+                        .read(spotifyCanvasCookieProvider.notifier)
+                        .test();
+                    if (!context.mounted) return;
+                    setState(() {
+                      _testing = false;
+                      _testOk = ok;
+                    });
+                  },
+            child: Text(l10n.spotifyCanvasCookieTest),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(72, 0, 16, 4),
+          child: TextField(
+            controller: _controller,
+            obscureText: true,
+            enableSuggestions: false,
+            autocorrect: false,
+            style: AppFonts.settingsStyle(color: Colors.white),
+            decoration: InputDecoration(
+              hintText: l10n.spotifyCanvasCookieHint,
+              hintStyle: AppFonts.settingsStyle(color: Colors.white38),
+              filled: true,
+              fillColor: Colors.white.withValues(alpha: 0.06),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 10,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide.none,
+              ),
+              suffixIcon: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(
+                      LucideIcons.clipboard,
+                      size: 18,
+                      color: Colors.white54,
+                    ),
+                    tooltip: l10n.spotifyCanvasPaste,
+                    onPressed: () async {
+                      final data = await Clipboard.getData('text/plain');
+                      final text = data?.text?.trim() ?? '';
+                      if (text.isEmpty) return;
+                      _controller.text = text;
+                      await ref
+                          .read(spotifyCanvasCookieProvider.notifier)
+                          .set(text);
+                      if (mounted) setState(() => _testOk = null);
+                    },
+                  ),
+                  IconButton(
+                    icon: const Icon(
+                      LucideIcons.x,
+                      size: 18,
+                      color: Colors.white54,
+                    ),
+                    tooltip: l10n.spotifyCanvasClear,
+                    onPressed: () async {
+                      _controller.clear();
+                      await ref
+                          .read(spotifyCanvasCookieProvider.notifier)
+                          .clear();
+                      if (mounted) {
+                        setState(() {
+                          _testOk = null;
+                          _lastKnown = '';
+                        });
+                      }
+                    },
+                  ),
+                ],
+              ),
+            ),
+            onSubmitted: (v) async {
+              await ref.read(spotifyCanvasCookieProvider.notifier).set(v);
+              if (mounted) setState(() => _testOk = null);
+            },
+          ),
+        ),
+        if (_testing || _testOk != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
+            child: _testing
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(
+                    _testOk == true
+                        ? l10n.spotifyCanvasConnected
+                        : l10n.spotifyCanvasNotConnected,
+                    style: AppFonts.settingsStyle(
+                      color: _testOk == true ? Colors.green : Colors.white54,
+                      fontSize: 12,
+                    ),
+                  ),
+          ),
+      ],
     );
   }
 }

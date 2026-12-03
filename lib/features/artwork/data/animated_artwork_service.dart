@@ -11,6 +11,7 @@ import 'package:looper_player/core/services/apple_web_token.dart';
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/artwork/data/youtube_video_artwork.dart';
+import 'package:looper_player/features/artwork/data/spotify_canvas_artwork.dart';
 import 'package:looper_player/features/artwork/domain/animated_artwork_models.dart';
 import 'package:looper_player/features/artwork/domain/media_match.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
@@ -293,6 +294,45 @@ class AnimatedArtworkService {
       title: song.title,
       duration: msDuration(song.duration),
     );
+  }
+
+  /// Spotify Canvas for a song (its own track loop), when the source uses
+  /// Spotify and the user pasted their sp_dc cookie. Hits use the same
+  /// cache as Apple; a miss cached under another source does not block
+  /// Spotify (it keeps its own miss set), and lookup errors are not
+  /// cached at all.
+  Future<AnimatedArtwork?> resolveSpotifyForSong(Song song) async {
+    final artist = (song.artist != null && song.artist!.isNotEmpty)
+        ? song.artist
+        : null;
+    final title = song.title.isNotEmpty ? song.title : null;
+    if (artist == null || title == null) return null;
+    if (!await isNetworkPermitted()) return null;
+    final key = keyForSong(song);
+    final cached = await getCached(key);
+    if (cached != null && cached.hasMotion) {
+      _triggerBackgroundDownload(cached);
+      return cached;
+    }
+    final url = await SpotifyCanvasArtwork.findCanvasUrl(
+      key: key,
+      artist: artist,
+      title: title,
+      album: song.album,
+      duration: msDuration(song.duration),
+    );
+    if (url == null) return null;
+    final art = AnimatedArtwork(
+      key: key,
+      artist: artist,
+      album: song.album,
+      urlTall: url,
+      fetchedAt: DateTime.now().millisecondsSinceEpoch,
+      hasMotion: true,
+    );
+    await _saveCache(art);
+    _triggerBackgroundDownload(art);
+    return art;
   }
 
   /// Resolve animated artwork for artist / album / title metadata.
@@ -1303,7 +1343,14 @@ final animatedArtworkForSongProvider = FutureProvider.autoDispose
         return YoutubeVideoArtwork.resolve(song);
       }
 
-      if (!settings.source.usesApple) return _retried(ref, youtube);
+      Future<AnimatedArtwork?> spotify() async {
+        if (!settings.source.usesSpotify) return null;
+        return AnimatedArtworkService.instance.resolveSpotifyForSong(song);
+      }
+
+      if (!settings.source.usesApple && !settings.source.usesSpotify) {
+        return _retried(ref, youtube);
+      }
       final failed = ref.watch(failedMotionArtworkProvider);
       bool playable(AnimatedArtwork a) =>
           !failed.contains(a.urlSquare) &&
@@ -1315,16 +1362,25 @@ final animatedArtworkForSongProvider = FutureProvider.autoDispose
           AnimatedArtworkService.instance._triggerBackgroundDownload(cached);
           return cached;
         }
-        return youtube();
+        if (!settings.source.usesSpotify) return youtube();
+        return _retried(ref, () async {
+          final sp = await spotify();
+          if (sp != null && playable(sp)) return sp;
+          return youtube();
+        });
       }
       return _retried(ref, () async {
         // Ask YouTube alongside Apple rather than after it: Apple's chain of
         // lookups can take 10-30 s to come back empty. Apple still wins.
         final yt = youtube().catchError((Object _) => null);
-        final apple = await AnimatedArtworkService.instance.resolveForSong(
-          song,
-        );
-        return apple != null && playable(apple) ? apple : await yt;
+        final sp = spotify().catchError((Object _) => null);
+        final apple = settings.source.usesApple
+            ? await AnimatedArtworkService.instance.resolveForSong(song)
+            : null;
+        if (apple != null && playable(apple)) return apple;
+        final s = await sp;
+        if (s != null && playable(s)) return s;
+        return yt;
       });
     });
 
