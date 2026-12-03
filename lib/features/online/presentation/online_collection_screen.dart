@@ -8,6 +8,7 @@ import 'package:looper_player/core/services/haptics/app_haptics.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/online/data/online_api.dart';
+import 'package:looper_player/features/online/data/online_downloader.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
 import 'package:looper_player/features/library/presentation/widgets/songs/song_tile.dart';
 import 'package:looper_player/ui/widgets/common/queue_toggle.dart';
@@ -224,6 +225,12 @@ class _OnlineCollectionScreenState
                                     ),
                                   );
                                 },
+                              ),
+                            ],
+                            if (!isArtist && songs.isNotEmpty) ...[
+                              const SizedBox(width: 12),
+                              _PlaylistDownloadButton(
+                                onlineSongs: p.songs,
                               ),
                             ],
                             // Follow takes the rest, right-aligned, and only
@@ -576,6 +583,133 @@ class _OnlineArtistByNameState extends State<OnlineArtistByName> {
           ),
         );
       },
+    );
+  }
+}
+
+/// Download button for an online album/playlist hero: downloads every song
+/// that is not already downloaded (or already queued/downloading), shows a
+/// progress spinner while any of them is in flight, and a check once all of
+/// them are on the device.
+class _PlaylistDownloadButton extends ConsumerWidget {
+  const _PlaylistDownloadButton({required this.onlineSongs});
+
+  final List<OnlineSong> onlineSongs;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final downloads = ref.watch(downloadsProvider);
+    final downloadedIds = ref.watch(downloadedVideoIdsProvider);
+
+    bool isDone(OnlineSong s) =>
+        downloadedIds.contains(s.videoId) ||
+        downloads[s.videoId]?.status == DownloadStatus.completed;
+    bool isBusy(OnlineSong s) {
+      final status = downloads[s.videoId]?.status;
+      return status == DownloadStatus.queued ||
+          status == DownloadStatus.downloading;
+    }
+
+    final total = onlineSongs.length;
+    final done = onlineSongs.where(isDone).length;
+    final busy = onlineSongs.where(isBusy).length;
+    final allDone = total > 0 && done == total;
+
+    if (busy > 0) {
+      return const Material(
+        color: Color(0x17FFFFFF),
+        shape: CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: SizedBox.square(
+          dimension: 48,
+          child: Padding(
+            padding: EdgeInsets.all(14),
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white,
+            ),
+          ),
+        ),
+      );
+    }
+    return HeroRoundButton(
+      icon: allDone ? LucideIcons.check : LucideIcons.download,
+      size: 48,
+      semanticLabel: l10n.downloadPlaylist,
+      onTap: () => _download(context, ref),
+    );
+  }
+
+  List<OnlineSong> _pending(WidgetRef ref) {
+    final downloads = ref.read(downloadsProvider);
+    final downloadedIds = ref.read(downloadedVideoIdsProvider);
+    return [
+      for (final s in onlineSongs)
+        if (!downloadedIds.contains(s.videoId) &&
+            downloads[s.videoId]?.status != DownloadStatus.queued &&
+            downloads[s.videoId]?.status != DownloadStatus.downloading &&
+            downloads[s.videoId]?.status != DownloadStatus.completed)
+          s,
+    ];
+  }
+
+  Future<void> _download(BuildContext context, WidgetRef ref) async {
+    AppHaptics.light();
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+    final pending = _pending(ref);
+    if (pending.isEmpty) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(l10n.playlistAlreadyDownloaded),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    await ref.read(downloadsProvider.notifier).enqueueAll(pending);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(l10n.playlistDownloadStarted(pending.length)),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+    // Wait until every queued song finishes (or fails), then report.
+    for (var i = 0; i < 1800; i++) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (!context.mounted) return;
+      final current = ref.read(downloadsProvider);
+      final stillGoing = pending.any((s) {
+        final status = current[s.videoId]?.status;
+        return status == DownloadStatus.queued ||
+            status == DownloadStatus.downloading;
+      });
+      if (!stillGoing) break;
+    }
+    if (!context.mounted) return;
+    final current = ref.read(downloadsProvider);
+    var done = 0;
+    var failed = 0;
+    for (final s in pending) {
+      switch (current[s.videoId]?.status) {
+        case DownloadStatus.completed:
+          done++;
+        case DownloadStatus.failed:
+          failed++;
+        default:
+          break;
+      }
+    }
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          failed > 0
+              ? '${l10n.playlistDownloadDone(done, pending.length)} — ${l10n.playlistDownloadSomeFailed(failed)}'
+              : l10n.playlistDownloadDone(done, pending.length),
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
     );
   }
 }

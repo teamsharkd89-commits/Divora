@@ -1252,6 +1252,35 @@
   "download": "डाउनलोड करें",
   "downloaded": "डाउनलोड हो गया",
   "downloadAll": "सभी डाउनलोड करें",
+  "downloadPlaylist": "Download playlist",
+  "playlistAlreadyDownloaded": "All songs are already downloaded",
+  "playlistDownloadStarted": "Downloading {count} songs…",
+  "@playlistDownloadStarted": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadDone": "Downloaded {downloaded} of {total} songs",
+  "@playlistDownloadDone": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadSomeFailed": "{failed} songs could not be downloaded",
+  "@playlistDownloadSomeFailed": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "downloadingSong": "{title} डाउनलोड हो रहा है…",
   "downloadQueued": "{count} गाने डाउनलोड के लिए कतार में जोड़े गए",
   "downloadFolder": "डाउनलोड फ़ोल्डर",

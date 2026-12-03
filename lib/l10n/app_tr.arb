@@ -1252,6 +1252,35 @@
   "download": "İndir",
   "downloaded": "İndirildi",
   "downloadAll": "Tümünü indir",
+  "downloadPlaylist": "Download playlist",
+  "playlistAlreadyDownloaded": "All songs are already downloaded",
+  "playlistDownloadStarted": "Downloading {count} songs…",
+  "@playlistDownloadStarted": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadDone": "Downloaded {downloaded} of {total} songs",
+  "@playlistDownloadDone": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadSomeFailed": "{failed} songs could not be downloaded",
+  "@playlistDownloadSomeFailed": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "downloadingSong": "{title} indiriliyor…",
   "downloadQueued": "{count} şarkı indirme sırasına eklendi",
   "downloadFolder": "İndirme klasörü",

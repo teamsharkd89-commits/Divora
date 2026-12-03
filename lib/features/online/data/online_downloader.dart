@@ -100,6 +100,39 @@ final downloadsProvider =
       DownloadsNotifier.new,
     );
 
+/// VideoIds of songs downloaded to the device, remembered across restarts
+/// in [LocalJsonStore] so SongTile can show the downloaded badge after the
+/// app is closed and reopened. The in-memory [downloadsProvider] state
+/// alone is lost on restart.
+final downloadedVideoIdsProvider =
+    NotifierProvider<DownloadedVideoIdsNotifier, Set<String>>(
+      DownloadedVideoIdsNotifier.new,
+    );
+
+class DownloadedVideoIdsNotifier extends Notifier<Set<String>> {
+  static const _key = 'downloaded_video_ids';
+
+  @override
+  Set<String> build() {
+    unawaited(_load());
+    return {};
+  }
+
+  Future<void> _load() async {
+    final raw = await LocalJsonStore.read(_key);
+    if (raw is List) {
+      state = {for (final e in raw) if (e is String && e.isNotEmpty) e};
+    }
+  }
+
+  Future<void> markDownloaded(String id) async {
+    if (id.isEmpty || state.contains(id)) return;
+    state = {...state, id};
+    await LocalJsonStore.write(_key, state.toList());
+  }
+}
+
+
 class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
   static const _maxConcurrent = 2;
   static const _tag = 'OnlineDownloader';
@@ -114,7 +147,8 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
     final id = song.videoId;
     if (state.containsKey(id) &&
         (state[id]!.status == DownloadStatus.downloading ||
-            state[id]!.status == DownloadStatus.queued)) {
+            state[id]!.status == DownloadStatus.queued ||
+            state[id]!.status == DownloadStatus.completed)) {
       return;
     }
 
@@ -342,6 +376,10 @@ class DownloadsNotifier extends Notifier<Map<String, DownloadItem>> {
       _set(
         id,
         (i) => i.copyWith(status: DownloadStatus.completed, progress: 1.0),
+      );
+      // Remember it durably so the downloaded badge survives a restart.
+      unawaited(
+        ref.read(downloadedVideoIdsProvider.notifier).markDownloaded(id),
       );
     } catch (e) {
       LoggerHelper.write('$_tag: download failed for ${song.title}', e);

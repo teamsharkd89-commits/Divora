@@ -1252,6 +1252,35 @@
   "download": "Herunterladen",
   "downloaded": "Heruntergeladen",
   "downloadAll": "Alle herunterladen",
+  "downloadPlaylist": "Download playlist",
+  "playlistAlreadyDownloaded": "All songs are already downloaded",
+  "playlistDownloadStarted": "Downloading {count} songs…",
+  "@playlistDownloadStarted": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadDone": "Downloaded {downloaded} of {total} songs",
+  "@playlistDownloadDone": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadSomeFailed": "{failed} songs could not be downloaded",
+  "@playlistDownloadSomeFailed": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "downloadingSong": "{title} wird heruntergeladen…",
   "downloadQueued": "{count} Songs zum Herunterladen eingereiht",
   "downloadFolder": "Download-Ordner",

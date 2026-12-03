@@ -1252,6 +1252,35 @@
   "download": "下载",
   "downloaded": "已下载",
   "downloadAll": "全部下载",
+  "downloadPlaylist": "Download playlist",
+  "playlistAlreadyDownloaded": "All songs are already downloaded",
+  "playlistDownloadStarted": "Downloading {count} songs…",
+  "@playlistDownloadStarted": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadDone": "Downloaded {downloaded} of {total} songs",
+  "@playlistDownloadDone": {
+    "placeholders": {
+      "downloaded": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "playlistDownloadSomeFailed": "{failed} songs could not be downloaded",
+  "@playlistDownloadSomeFailed": {
+    "placeholders": {
+      "failed": {
+        "type": "int"
+      }
+    }
+  },
   "downloadingSong": "正在下载 {title}…",
   "downloadQueued": "已将 {count} 首歌曲加入下载队列",
   "downloadFolder": "下载文件夹",

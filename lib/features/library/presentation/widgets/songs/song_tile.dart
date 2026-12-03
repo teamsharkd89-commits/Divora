@@ -13,6 +13,7 @@ import 'package:looper_player/ui/widgets/common/queue_toggle.dart';
 import 'package:looper_player/ui/widgets/common/song_playback_overlay.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:looper_player/features/online/data/online_cache.dart';
+import 'package:looper_player/features/online/data/online_downloader.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/playback/presentation/providers/playback/playback_notifier.dart';
 import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
@@ -104,6 +105,21 @@ class SongTile extends ConsumerWidget {
         !ref.watch(onlineActiveProvider) &&
         !OnlineCache.instance.isCached(song.videoId ?? '');
 
+    // Downloaded badge (online songs only): the persisted set survives a
+    // restart; the live downloads state covers this session.
+    final videoId = song.videoId;
+    final downloadItem = videoId == null
+        ? null
+        : ref.watch(downloadsProvider.select((m) => m[videoId]));
+    final isDownloadingSong =
+        downloadItem?.status == DownloadStatus.queued ||
+        downloadItem?.status == DownloadStatus.downloading;
+    final isDownloadedSong =
+        song.isOnline &&
+        videoId != null &&
+        (downloadItem?.status == DownloadStatus.completed ||
+            ref.watch(downloadedVideoIdsProvider).contains(videoId));
+
     // The ListTile subtitle fills its column. Loosen those constraints so the
     // link only covers the smaller text, leaving row taps around it for Play.
     final subtitle = Align(
@@ -118,6 +134,25 @@ class SongTile extends ConsumerWidget {
           children: [
             if (isUncachedOnline) ...[
               const Icon(LucideIcons.cloudOff, size: 12, color: Colors.white54),
+              const SizedBox(width: 4),
+            ],
+            if (isDownloadedSong) ...[
+              Icon(
+                LucideIcons.check,
+                size: 12,
+                color: Theme.of(context).colorScheme.primary,
+                semanticLabel: l10n.downloaded,
+              ),
+              const SizedBox(width: 4),
+            ] else if (isDownloadingSong) ...[
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.5,
+                  color: Colors.white54,
+                ),
+              ),
               const SizedBox(width: 4),
             ],
             Flexible(
