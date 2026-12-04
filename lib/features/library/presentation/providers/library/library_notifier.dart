@@ -6,6 +6,7 @@ import 'package:looper_player/features/online/data/online_playback.dart';
 import 'package:looper_player/features/online/data/taste_profile_store.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -1330,10 +1331,24 @@ class QuickPicksMixed {
   final Set<String> suggestedPaths;
 }
 
+/// "Para ti" is the user's own songs — most played, liked, recently
+/// played — never the same track twice, and it changes day to day instead
+/// of showing the same order every morning. The same song from different
+/// uploads (different videoIds, different shelves) is one song, and the
+/// list is shuffled with a seed from the calendar day, so it is stable
+/// within a day (rebuilds don't reshuffle it) and different tomorrow.
+List<Song> _personalizeHomePicks(List<Song> songs) {
+  final unique = dedupeSameSongs(songs);
+  final day = DateTime.now();
+  final seed = day.year * 372 + day.month * 31 + day.day;
+  return List<Song>.from(unique)..shuffle(math.Random(seed));
+}
+
 final homeQuickPicksMixedDataProvider = Provider<QuickPicksMixed>((ref) {
   if (!ref.watch(onlineActiveProvider)) {
     final own = ref.watch(homeQuickPicksProvider);
-    return QuickPicksMixed(own, const {});
+    final picks = _personalizeHomePicks(own);
+    return QuickPicksMixed(picks, const {});
   }
 
   // Online mode: picks are online songs only. Offline songs come in only
@@ -1349,17 +1364,18 @@ final homeQuickPicksMixedDataProvider = Provider<QuickPicksMixed>((ref) {
       ? forYou
       : [for (final shelf in shelves) ...shelf.songs];
   final seen = <String>{};
-  final online = <Song>[];
+  final converted = <Song>[];
   for (final o in source) {
     if (!seen.add(o.path)) continue;
-    online.add(o.toSong());
-    if (online.length == 18) break;
+    converted.add(o.toSong());
   }
-  if (online.isNotEmpty) {
-    return QuickPicksMixed(online, {for (final s in online) s.path});
+  final picks = _personalizeHomePicks(converted).take(18).toList();
+  if (picks.isNotEmpty) {
+    return QuickPicksMixed(picks, {for (final s in picks) s.path});
   }
   if (firstLoad) return const QuickPicksMixed([], {});
-  return QuickPicksMixed(ref.watch(homeQuickPicksProvider), const {});
+  final own = _personalizeHomePicks(ref.watch(homeQuickPicksProvider));
+  return QuickPicksMixed(own, const {});
 });
 
 final homeQuickPicksMixedProvider = Provider<List<Song>>((ref) {

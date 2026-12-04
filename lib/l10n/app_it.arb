@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "Per aggiungere un brano qui, fai clic destro su un brano qualsiasi e scegli “Aggiungi alle playlist”.",
   "addToPlaylists": "Aggiungi alle playlist",
   "addToQueue": "Aggiungi alla coda",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "Album",
   "albums": "Album",
   "albumsRowDesc": "Elenco orizzontale di album",

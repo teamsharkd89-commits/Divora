@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "Buraya şarkı eklemek için herhangi bir şarkıya sağ tıklayın ve “Çalma Listelerine Ekle”yi seçin.",
   "addToPlaylists": "Çalma Listelerine Ekle",
   "addToQueue": "Kuyruğa Ekle",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "Albüm",
   "albums": "Albümler",
   "albumsRowDesc": "Yatay albüm rafı",

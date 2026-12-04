@@ -47,6 +47,24 @@
   "addSongsToPlaylistHintDesktop": "To add a song here, right-click any song and choose “Add to Playlists”.",
   "addToPlaylists": "Add to Playlists",
   "addToQueue": "Add to Queue",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "removeFromQueue": "Remove from Queue",
   "album": "Album",
   "albums": "Albums",

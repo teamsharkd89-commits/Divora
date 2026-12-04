@@ -148,6 +148,24 @@
   "addSongsToPlaylistHintDesktop": "Om hier een nummer toe te voegen, klik met de rechtermuisknop op een nummer en kies ‘Toevoegen aan afspeellijsten’.",
   "addToPlaylists": "Toevoegen aan afspeellijsten",
   "addToQueue": "Toevoegen aan wachtrij",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "Album",
   "albums": "Albums",
   "albumsRowDesc": "Horizontale plank met albums",

@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "要在此添加歌曲，请右键点击任意歌曲，然后选择“添加到播放列表”。",
   "addToPlaylists": "添加到播放列表",
   "addToQueue": "添加到队列",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "专辑",
   "albums": "专辑",
   "albumsRowDesc": "相册水平架",

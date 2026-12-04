@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "لإضافة أغنية هنا، انقر بزر الماوس الأيمن على أي أغنية واختر «إضافة إلى قوائم التشغيل».",
   "addToPlaylists": "إضافة إلى قوائم التشغيل",
   "addToQueue": "إضافة إلى قائمة الانتظار",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "الألبوم",
   "albums": "الألبومات",
   "albumsRowDesc": "الرف الأفقي للألبومات",

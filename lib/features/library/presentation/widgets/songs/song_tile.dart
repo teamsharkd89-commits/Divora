@@ -9,7 +9,6 @@ import 'package:looper_player/ui/widgets/common/highlighted_text.dart';
 import 'package:looper_player/ui/widgets/common/optimized_image.dart';
 import 'package:looper_player/ui/widgets/common/song_favorite_button.dart';
 import 'package:looper_player/ui/widgets/common/playlist_reorderable_listener.dart';
-import 'package:looper_player/ui/widgets/common/queue_toggle.dart';
 import 'package:looper_player/ui/widgets/common/song_playback_overlay.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:looper_player/features/online/data/online_cache.dart';
@@ -269,24 +268,26 @@ class SongTile extends ConsumerWidget {
               children: [
                 if (collectionIndex != null)
                   // The number's 20 px plus the 12 px gap: a bigger tap
-                  // target with the row's layout unchanged.
-                  QueueToggle(
-                    song: song,
+                  // target with the row's layout unchanged. The number is
+                  // just a number now: queueing moved to the swipe gesture
+                  // (see the Dismissible below), so there is no button here.
+                  SizedBox(
                     width: 32,
                     height: 52,
-                    alignment: Alignment.centerLeft,
-                    enabled: !selectionMode && !isUncachedOnline,
-                    number: SizedBox(
-                      width: 20,
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.center,
-                        child: Text(
-                          '${collectionIndex! + 1}',
-                          maxLines: 1,
-                          style: AppFonts.jostStyle(
-                            color: Colors.white.withValues(alpha: 0.5),
-                            fontSize: 11,
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: SizedBox(
+                        width: 20,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${collectionIndex! + 1}',
+                            maxLines: 1,
+                            style: AppFonts.jostStyle(
+                              color: Colors.white.withValues(alpha: 0.5),
+                              fontSize: 11,
+                            ),
                           ),
                         ),
                       ),
@@ -454,13 +455,108 @@ class SongTile extends ConsumerWidget {
         ),
       ),
     );
-    return reorderIndex == null
+    final Widget row = reorderIndex == null
         ? tile
         : PlaylistReorderableListener(
             index: reorderIndex!,
             enabled: !selectionMode,
             child: tile,
           );
+    // Queueing by swipe, only on collection rows (playlists, albums,
+    // artist pages — the same SongTile everywhere else keeps its own
+    // behaviour): the row stays in place, the swipe only queues the song.
+    // Right adds it to the END of the up-next queue — after the song
+    // playing now and after any songs swiped in before it, in swipe
+    // order. Left adds it to the FRONT — it plays right after the current
+    // song, before the ones already queued. Reordering (long-press drag)
+    // needs an 800 ms hold, so a quick swipe never starts it; selection
+    // mode and uncached online rows never swipe.
+    if (!isCollection || selectionMode || isUncachedOnline) return row;
+    return Dismissible(
+      key: ValueKey('queue-swipe-${collectionIndex ?? -1}-${song.path}'),
+      direction: DismissDirection.horizontal,
+      // A quarter-width flick is enough: the row is a queue action, not
+      // a delete, so it should not need a full-width drag.
+      dismissThresholds: const {
+        DismissDirection.startToEnd: 0.25,
+        DismissDirection.endToStart: 0.25,
+      },
+      confirmDismiss: (direction) async {
+        AppHaptics.light();
+        final notifier = ref.read(playbackProvider.notifier);
+        final messenger = ScaffoldMessenger.of(context);
+        if (direction == DismissDirection.startToEnd) {
+          notifier.addToQueue(song);
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(l10n.queueSwipeAddedToQueue(song.title)),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        } else {
+          notifier.addNext(song);
+          messenger.showSnackBar(
+            SnackBar(
+              content: Text(l10n.queueSwipePlayNext(song.title)),
+              behavior: SnackBarBehavior.floating,
+              duration: const Duration(seconds: 2),
+            ),
+          );
+        }
+        // False: the row never leaves the list.
+        return false;
+      },
+      background: _QueueSwipeBackground(
+        alignment: Alignment.centerLeft,
+        icon: LucideIcons.listPlus,
+        label: l10n.queueSwipeAddLabel,
+      ),
+      secondaryBackground: _QueueSwipeBackground(
+        alignment: Alignment.centerRight,
+        icon: LucideIcons.skipForward,
+        label: l10n.queueSwipeFirstLabel,
+      ),
+      child: row,
+    );
+  }
+}
+
+/// The coloured wash revealed while a collection row is swiped toward the
+/// queue: an icon and a label on the side the finger is dragging from.
+class _QueueSwipeBackground extends StatelessWidget {
+  const _QueueSwipeBackground({
+    required this.alignment,
+    required this.icon,
+    required this.label,
+  });
+
+  final Alignment alignment;
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: Theme.of(context).colorScheme.primary,
+      alignment: alignment,
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, color: Colors.white, size: 22),
+          const SizedBox(width: 8),
+          Text(
+            label,
+            style: AppFonts.jostStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

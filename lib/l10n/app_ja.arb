@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "ここに曲を追加するには、曲を右クリックして「プレイリストに追加」を選びます。",
   "addToPlaylists": "プレイリストに追加",
   "addToQueue": "キューに追加",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "アルバム",
   "albums": "アルバム",
   "albumsRowDesc": "アルバムの水平棚",

@@ -11,7 +11,6 @@ import 'package:looper_player/features/online/data/online_api.dart';
 import 'package:looper_player/features/online/data/online_downloader.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
 import 'package:looper_player/features/library/presentation/widgets/songs/song_tile.dart';
-import 'package:looper_player/ui/widgets/common/queue_toggle.dart';
 import 'package:looper_player/ui/widgets/common/home_design_kit.dart';
 import 'package:looper_player/ui/widgets/sheets/song_options_bottom_sheet.dart';
 import 'package:looper_player/ui/widgets/sheets/add_to_playlist_sheet.dart';
@@ -511,14 +510,18 @@ class _TopSongRow extends ConsumerWidget {
         height: _ArtistSongPages._rowHeight,
         child: Row(
           children: [
-            QueueToggle(
-              song: song,
+            // Just the track number now: queueing moved to the swipe
+            // gesture on SongTile rows, so there is no button here.
+            SizedBox(
               width: 55,
               height: _ArtistSongPages._rowHeight,
-              number: Text(
-                '${index + 1}',
-                textAlign: TextAlign.center,
-                style: homeCardTitle(),
+              child: Align(
+                alignment: Alignment.center,
+                child: Text(
+                  '${index + 1}',
+                  textAlign: TextAlign.center,
+                  style: homeCardTitle(),
+                ),
               ),
             ),
             OnlineArt(url: online[index].thumbnail, size: 42),

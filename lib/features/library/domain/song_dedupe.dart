@@ -142,6 +142,34 @@ const _diacritics = <String, String>{
   'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe',
 };
 
+/// One row per song for Home's "Para ti" — the same track from different
+/// uploads (different videoIds, different shelves) is one song: keep the
+/// first (best-ranked) copy. Rule: same cleaned title + a shared credited
+/// artist + duration within 3 s when both are known, the same rule the
+/// artist page uses ([_sameSongIgnoringAlbum]). Genuinely different
+/// versions survive because their titles differ ("(Live)", "(Acoustic)"
+/// are not stripped by [_cleanTitle]) or their durations differ clearly.
+List<Song> dedupeSameSongs(List<Song> songs) {
+  if (songs.length < 2) return songs;
+  final byTitle = <String, List<Song>>{};
+  final kept = <Song>[];
+  for (final song in songs) {
+    final bucket = byTitle.putIfAbsent(_cleanTitle(song.title), () => []);
+    var twin = false;
+    for (final other in bucket) {
+      if (_sameSongIgnoringAlbum(other, song)) {
+        twin = true;
+        break;
+      }
+    }
+    if (!twin) {
+      bucket.add(song);
+      kept.add(song);
+    }
+  }
+  return kept;
+}
+
 /// One row per song on an ARTIST page — the display dedupe, on top of
 /// [dedupeSongs].
 ///

@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "Para añadir una canción aquí, haz clic derecho en cualquier canción y elige «Añadir a listas de reproducción».",
   "addToPlaylists": "Añadir a listas de reproducción",
   "addToQueue": "Añadir a la cola",
+  "queueSwipeAddedToQueue": "{song} se agregó a la cola",
+  "queueSwipePlayNext": "{song} sonará a continuación",
+  "queueSwipeAddLabel": "A la cola",
+  "queueSwipeFirstLabel": "Sonará primero",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "Álbum",
   "albums": "Álbumes",
   "albumsRowDesc": "Estante horizontal de álbumes",

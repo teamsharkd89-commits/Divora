@@ -10,6 +10,8 @@ import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/microg/domain/auth_state.dart';
 import 'package:looper_player/features/microg/presentation/providers/auth_provider.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
+import 'package:looper_player/features/library/domain/song_dedupe.dart';
+import 'package:looper_player/features/search/domain/artist_credits.dart';
 import 'package:looper_player/features/online/data/account_data_sync.dart';
 import 'package:looper_player/features/online/data/guest_feed_service.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
@@ -152,6 +154,71 @@ int _shelfRelevanceRank(OnlineShelf s, bool hasActiveMood) {
     return 8;
   }
   return 9;
+}
+
+/// "Novedades" must feel new, not a repeat of "Para ti" or of songs the
+/// user already owns: drop anything that is the same track (cleaned title
+/// + credited artist + duration, the same rule the artist page uses) as a
+/// For you song or a library song. Known songs go first, so a discover
+/// twin of one is dropped, never kept. When fewer than 3 fresh songs
+/// would remain, the shelf stays as the engine built it — a familiar shelf
+/// beats a wrong or empty one.
+Future<List<OnlineSong>> _freshDiscoverSongs(
+  List<OnlineSong> discover,
+  List<OnlineSong> forYou,
+) async {
+  if (discover.isEmpty) return discover;
+  final known = <Song>[for (final o in forYou) o.toSong()];
+  try {
+    known.addAll(await DbService.isar.songs.where().findAll());
+  } catch (e) {
+    LoggerHelper.write('Online home: library read for Novedades failed', e);
+  }
+  final byPath = {for (final o in discover) o.path: o};
+  final merged = dedupeSameSongs([
+    ...known,
+    for (final o in discover) o.toSong(),
+  ]);
+  final fresh = [
+    for (final s in merged)
+      if (byPath.containsKey(s.path)) byPath[s.path]!,
+  ];
+  return fresh.length >= 3 ? fresh : discover;
+}
+
+/// Fallback for "Novedades" when the engine has nothing new (or there is
+/// no connection at all): recently added library songs by the user's own
+/// artists (played + stated), newest first. Only library rows that came
+/// from YouTube (a videoId) can ride in an online shelf; local files stay
+/// out. Needs at least 3 songs, or there is no shelf.
+Future<List<OnlineSong>> _recentSongsByTopArtists(
+  List<String> topArtists,
+) async {
+  if (topArtists.isEmpty) return const [];
+  final recent = await DbService.isar.songs
+      .where()
+      .sortByDateAddedDesc()
+      .limit(200)
+      .findAll();
+  final mine = <Song>[];
+  for (final s in recent) {
+    if (s.videoId == null || s.videoId!.isEmpty) continue;
+    if (!topArtists.any((a) => songCreditsArtist(s, a))) continue;
+    mine.add(s);
+  }
+  final unique = dedupeSameSongs(mine);
+  return [
+    for (final s in unique.take(15))
+      OnlineSong(
+        videoId: s.videoId!,
+        title: s.title,
+        artist: s.artist,
+        album: s.album,
+        durationMs: s.duration,
+        thumbnail: s.artPath,
+        year: s.year,
+      ),
+  ];
 }
 
 /// Online home: "For you" (for Quick picks) and "Discover" from the suggestion
@@ -341,6 +408,22 @@ class OnlineHomeNotifier extends Notifier<OnlineHomeState> {
         } catch (_) {}
         // Exploration shelves from public YouTube home (fixes B18, §7.2)
         rawShelves = [...guestShelves, ...ytShelves];
+        // The guest feed has no Discover shelf: offline "Novedades" is
+        // recently added library songs by his own artists.
+        try {
+          final guestProfile = await RecommendationEngine.buildProfile();
+          final fresh = await _recentSongsByTopArtists(
+            guestProfile.topArtists,
+          );
+          if (fresh.length >= 3) {
+            rawShelves = [
+              ...rawShelves,
+              OnlineShelf(discoverShelf, songs: fresh),
+            ];
+          }
+        } catch (e) {
+          LoggerHelper.write('Online home: offline Novedades failed', e);
+        }
       } else {
         // Pull-to-refresh wants new songs; background reloads reuse saved
         // searches longer.
@@ -371,7 +454,21 @@ class OnlineHomeNotifier extends Notifier<OnlineHomeState> {
           LoggerHelper.write('Online home: YouTube shelves failed', e);
         }
         forYouSongs = results[0] as List<OnlineSong>;
-        final discoverSongs = results[1] as List<OnlineSong>;
+        var discoverSongs = await _freshDiscoverSongs(
+          results[1] as List<OnlineSong>,
+          forYouSongs,
+        );
+        if (discoverSongs.isEmpty) {
+          // The engine came back with nothing new: fall back to recently
+          // added library songs by his own artists instead of no shelf.
+          try {
+            discoverSongs = await _recentSongsByTopArtists(
+              profile.topArtists,
+            );
+          } catch (e) {
+            LoggerHelper.write('Online home: Novedades fallback failed', e);
+          }
+        }
         final mixShelves = results[2] as List<OnlineShelf>;
 
         rawShelves = [

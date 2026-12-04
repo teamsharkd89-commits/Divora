@@ -152,6 +152,24 @@
   "addSongsToPlaylistHintDesktop": "यहाँ गाना जोड़ने के लिए किसी भी गाने पर राइट-क्लिक करें और “प्लेलिस्ट में जोड़ें” चुनें।",
   "addToPlaylists": "प्लेलिस्ट में जोड़ें",
   "addToQueue": "कतार में जोड़ें",
+  "queueSwipeAddedToQueue": "{song} added to the queue",
+  "queueSwipePlayNext": "{song} will play next",
+  "queueSwipeAddLabel": "To the queue",
+  "queueSwipeFirstLabel": "Plays first",
+  "@queueSwipeAddedToQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "@queueSwipePlayNext": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
   "album": "एल्बम",
   "albums": "एल्बम",
   "albumsRowDesc": "एल्बमों की क्षैतिज शेल्फ",
