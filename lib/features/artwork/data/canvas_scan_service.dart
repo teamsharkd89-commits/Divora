@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:isar_community/isar.dart';
 import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/artwork/data/animated_artwork_service.dart';

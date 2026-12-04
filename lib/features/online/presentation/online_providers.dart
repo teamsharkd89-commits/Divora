@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:looper_player/core/utils/refresh_slot.dart';
@@ -715,13 +716,40 @@ final onlineSearchProvider =
       OnlineSearchNotifier.new,
     );
 
+/// Reachability probe for the YouTube Music API host: a plain TCP
+/// connect with a short timeout. The InnerTube fetch burns up to ~60 s
+/// (visitor mint + retries, 20 s each) before the provider falls back
+/// to the cached page, so offline the screen spins far longer than any
+/// user waits. Probing first lets an offline open skip the network
+/// entirely and show the cached page (or the error + hint) at once.
+/// Online the probe is one fast TCP connect to a host the fetch would
+/// contact anyway.
+Future<bool> _musicReachable() async {
+  try {
+    final socket = await Socket.connect(
+      'music.youtube.com',
+      443,
+      timeout: const Duration(seconds: 3),
+    );
+    socket.destroy();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// An album, playlist or artist page. When the network fetch fails and
 /// the page was opened online before, the cached page ([OnlinePage.cached])
 /// is returned instead, so the screen can still open offline; otherwise
-/// the error is rethrown.
+/// the error is rethrown. With no route to the API the fetch is skipped
+/// outright (it would only burn its timeouts): the cached page or the
+/// error + hint shows in ~3 s instead of after a minute of spinner.
 final onlinePageProvider = FutureProvider.autoDispose
     .family<OnlinePage, String>((ref, browseId) async {
       try {
+        if (!await _musicReachable()) {
+          throw const SocketException('offline');
+        }
         return await OnlineApi.page(browseId);
       } catch (_) {
         final cached = await OnlinePageCache.read(browseId);
