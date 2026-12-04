@@ -722,7 +722,7 @@ class _ProfileCardState extends ConsumerState<_ProfileCard>
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final name = accountDisplayName(
       ref.watch(settingsProvider),
