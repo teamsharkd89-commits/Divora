@@ -164,7 +164,6 @@
       }
     }
   },
-  "queueDragHandleTooltip": "Mantén pulsado para reordenar",
   "@queueSwipeAddedToQueue": {
     "placeholders": {
       "song": {

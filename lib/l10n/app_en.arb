@@ -59,7 +59,6 @@
       }
     }
   },
-  "queueDragHandleTooltip": "Hold to reorder",
   "@queueSwipeAddedToQueue": {
     "placeholders": {
       "song": {

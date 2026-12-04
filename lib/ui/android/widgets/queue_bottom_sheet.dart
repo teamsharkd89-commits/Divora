@@ -322,6 +322,29 @@ class _QueueBottomSheetState extends ConsumerState<QueueBottomSheet>
                     )
                   : ReorderableListView.builder(
                       buildDefaultDragHandles: false,
+                      // The dragged row lifts off the list while dragging:
+                      // it scales up slightly and gains a shadow, so the
+                      // grab reads as a little "jump" the moment it starts.
+                      proxyDecorator: (child, index, animation) {
+                        return AnimatedBuilder(
+                          animation: animation,
+                          builder: (context, child) {
+                            final double t =
+                                Curves.easeInOut.transform(animation.value);
+                            return Transform.scale(
+                              scale: 1.0 + 0.04 * t,
+                              child: Material(
+                                elevation: 10.0 * t,
+                                color: const Color(0xFF2A2A2A),
+                                borderRadius: BorderRadius.circular(12),
+                                shadowColor: Colors.black,
+                                child: child,
+                              ),
+                            );
+                          },
+                          child: child,
+                        );
+                      },
                       itemCount: upcomingQueue.length,
                       onReorder: (oldIndex, newIndex) {
                         final oldAbs = hasPinnedCard ? oldIndex + 1 : oldIndex;
@@ -354,10 +377,21 @@ class _QueueBottomSheetState extends ConsumerState<QueueBottomSheet>
                             leading: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                ReorderableDelayedDragStartListener(
+                                // Immediate drag: ReorderableDragStartListener
+                                // starts the drag on pointer-down, no long
+                                // press. The old delayed listener needed a
+                                // long press, which the Tooltip swallowed
+                                // instead — the handle only showed its
+                                // message and the drag never started.
+                                // The Tooltip is gone on purpose: nothing
+                                // must compete with the drag gesture.
+                                ReorderableDragStartListener(
                                   index: index,
-                                  child: Tooltip(
-                                    message: l10n.queueDragHandleTooltip,
+                                  child: Listener(
+                                    // The "bip": one firm tap the moment
+                                    // the drag starts, so the grab is felt.
+                                    onPointerDown: (_) =>
+                                        AppHaptics.medium(),
                                     child: const Padding(
                                       padding: EdgeInsets.only(right: 2),
                                       child: Icon(
@@ -812,3 +846,4 @@ class _QueueBottomSheetState extends ConsumerState<QueueBottomSheet>
     );
   }
 }
+
