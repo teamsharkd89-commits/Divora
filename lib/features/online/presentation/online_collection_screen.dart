@@ -156,7 +156,7 @@ class _OnlineCollectionScreenState
                 : AsyncValue<List<Song>>.data(const <Song>[]);
             if (isCached && offlineSongs.isLoading) return loadingBody();
             final songs = isCached
-                ? (offlineSongs.valueOrNull ?? const <Song>[])
+                ? (offlineSongs.value ?? const <Song>[])
                 : [for (final s in p.songs) s.toSong()];
             final art = p.thumbnail ?? widget.collection.thumbnail;
             final title = p.title.isEmpty ? widget.collection.title : p.title;
