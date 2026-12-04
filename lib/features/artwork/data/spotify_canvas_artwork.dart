@@ -57,16 +57,118 @@ enum SpotifyTestResult {
   /// Spotify (or the bundle CDN) did not answer in time.
   timeout,
 
-  /// A token was minted, but the probe search did not return the probe
-  /// track: search itself is broken, not the cookie.
+  /// A token was minted, but no probe track was found at all: search
+  /// itself is broken, not the cookie.
   searchFailed,
 
-  /// The probe track was found, but no canvas URL came back for it.
+  /// Probe tracks were found, but no canvas URL came back for any of
+  /// them.
   canvasFailed,
 
-  /// A token was minted and the probe lookup found a canvas: the whole
-  /// chain (token, search, canvas) works.
+  /// A token was minted and at least one probe track returned a canvas:
+  /// the whole chain (token, search, canvas) works.
   ok,
+}
+
+/// One stage of the probe for one track: the HTTP status that came back
+/// (null when the call threw before answering) and a short detail.
+class SpotifyProbeStage {
+  const SpotifyProbeStage({
+    required this.answered,
+    this.status,
+    this.detail,
+  });
+
+  /// True when the endpoint answered at all (even with a clean "no
+  /// canvas"); false when the call itself failed (network, 429, ...).
+  final bool answered;
+
+  /// HTTP status, when one came back.
+  final int? status;
+
+  /// What came back, when it is worth showing (e.g. the canvas object
+  /// Spotify returned without a playable URL).
+  final String? detail;
+}
+
+/// The probe result for one track: which stages ran, what each answered,
+/// and whether a canvas URL came back — and from which route.
+class SpotifyProbeTrack {
+  const SpotifyProbeTrack({
+    required this.artist,
+    required this.title,
+    this.trackId,
+    this.searchStatus,
+    this.searchVia,
+    required this.pathfinder,
+    required this.canvazAttempted,
+    required this.canvaz,
+    this.canvasVia,
+    this.canvasUrl,
+  });
+
+  final String artist;
+  final String title;
+
+  /// The Spotify track id the search matched, or null when no track
+  /// was found.
+  final String? trackId;
+
+  /// HTTP status of the search call that found (or failed to find) it.
+  final int? searchStatus;
+
+  /// Which search route found it ('Pathfinder' or 'v1'), or null.
+  final String? searchVia;
+
+  /// The Pathfinder canvas query's answer.
+  final SpotifyProbeStage pathfinder;
+
+  /// True when the canvaz fallback was attempted at all.
+  final bool canvazAttempted;
+
+  /// The canvaz-cache call's answer (only meaningful when attempted).
+  final SpotifyProbeStage canvaz;
+
+  /// Which route the canvas URL came from ('Pathfinder' or 'canvaz').
+  final String? canvasVia;
+
+  final String? canvasUrl;
+
+  bool get hasCanvas => canvasUrl != null;
+}
+
+/// The whole-system probe report the settings Test shows: one overall
+/// status plus the per-track breakdown and the system facts, so a
+/// failing Test says exactly which stage failed instead of one generic
+/// line about one song.
+class SpotifyTestReport {
+  const SpotifyTestReport({
+    required this.result,
+    required this.tracks,
+    required this.clientTokenMinted,
+    required this.bundleComplete,
+    required this.timedOut,
+  });
+
+  final SpotifyTestResult result;
+
+  /// One entry per probe track, in probe order.
+  final List<SpotifyProbeTrack> tracks;
+
+  /// True when a client token could be minted (Pathfinder and canvaz
+  /// both answer bearer-only requests with a 429 when this is false).
+  final bool clientTokenMinted;
+
+  /// True when the web-player bundle (TOTP secret, query hashes, client
+  /// version) was read live; false when the mint ran on the pinned
+  /// fallbacks, which go stale.
+  final bool bundleComplete;
+
+  /// True when the 120 s probe cap cut the run short (some tracks were
+  /// never checked).
+  final bool timedOut;
+
+  int get withCanvas => tracks.where((t) => t.hasCanvas).length;
 }
 
 /// The web player's bundle data needed to sign /api/token requests.
@@ -134,15 +236,18 @@ abstract final class SpotifyWebPlayer {
   static const _cacheKey = 'spotify_web_player_v1';
   static const _webPlayer = 'https://open.spotify.com';
   static const _cdn = 'https://open.spotifycdn.com/cdn/build/web-player/';
-  static const _fallbackClientVersion = '1.2.77.0';
+  /// Refreshed 2026-12-03 from the live bundle (the pinned values had
+  /// fallen behind: secret v12, live v61). These are only fallbacks for
+  /// when the bundle cannot be read; the live read replaces them.
+  static const _fallbackClientVersion = '1.3.14.15.g66c4c4101131';
 
   /// Pinned fallback from BitChord (web/extension/lib/spotify.ts
   /// KNOWN_SECRET). The live secret is short-lived; the bundle read
   /// replaces this whenever it succeeds.
-  static const _fallbackSecretVersion = 12;
+  static const _fallbackSecretVersion = 61;
   static const _fallbackSecretCodes = <int>[
-    107, 81, 49, 57, 67, 93, 87, 81, 69, 67, 40, 93, 48, 50, 46, 91, 94, 113,
-    41, 47,
+    44, 55, 47, 42, 70, 40, 34, 114, 76, 74, 50, 111, 120, 97, 75, 76, 94,
+    102, 43, 69, 49, 120, 118, 80, 64, 78,
   ];
 
   /// Pinned fallback Pathfinder hashes (BitChord KNOWN_HASHES).
@@ -576,6 +681,11 @@ abstract final class SpotifyCanvasAuth {
               'Accept': 'application/json',
               // No charset suffix: clienttoken 400s on it.
               'Content-Type': 'application/json',
+              // BitChord sends its browser UA here; without any UA the
+              // mint can be refused, and every Pathfinder/canvaz call
+              // then goes out with the bearer alone — which api.spotify.com
+              // and spclient answer with a 429.
+              'User-Agent': _userAgent,
             },
             body: jsonEncode({
               'client_data': {
@@ -643,28 +753,42 @@ abstract final class SpotifyCanvasAuth {
     _clientTokenExpiresMs = 0;
   }
 
-  static Future<SpotifyTestResult> testConnection() async {
+  static Future<SpotifyTestReport> testConnection() async {
+    const empty = SpotifyTestReport(
+      result: SpotifyTestResult.networkError,
+      tracks: [],
+      clientTokenMinted: false,
+      bundleComplete: false,
+      timedOut: false,
+    );
+    SpotifyTestReport fail(SpotifyTestResult r) => SpotifyTestReport(
+      result: r,
+      tracks: const [],
+      clientTokenMinted: false,
+      bundleComplete: false,
+      timedOut: false,
+    );
     final cookie = await getCookie();
     if (cookie == null || cookie.isEmpty) {
-      return SpotifyTestResult.noCookie;
+      return fail(SpotifyTestResult.noCookie);
     }
     try {
       final token = await getToken(forceRefresh: true);
       if (token == null) {
-        if (_lastMintRejected) return SpotifyTestResult.rejected;
-        if (_lastMintTimedOut) return SpotifyTestResult.timeout;
-        return SpotifyTestResult.networkError;
+        if (_lastMintRejected) return fail(SpotifyTestResult.rejected);
+        if (_lastMintTimedOut) return fail(SpotifyTestResult.timeout);
+        return fail(SpotifyTestResult.networkError);
       }
       // A token alone proves nothing about search or canvas — that is why
       // the test used to pass while playback showed no canvas. A minted
       // token also clears misses recorded while the lookup was broken, so
       // blocked songs are retried at once instead of waiting out the TTL.
       await SpotifyCanvasArtwork.clearMisses();
-      return SpotifyCanvasArtwork.probeChain();
+      return SpotifyCanvasArtwork.probeSystem();
     } on TimeoutException {
-      return SpotifyTestResult.timeout;
+      return fail(SpotifyTestResult.timeout);
     } catch (_) {
-      return SpotifyTestResult.networkError;
+      return empty;
     }
   }
 }
@@ -688,45 +812,155 @@ class SpotifyCanvasArtwork {
     } catch (_) {}
   }
 
-  /// Verifies the whole search + canvas chain against a track known to
-  /// have a canvas ("Blinding Lights"). Returns which stage failed, or
-  /// ok when a canvas URL came back. Never consults or records misses.
-  static Future<SpotifyTestResult> probeChain() async {
-    const artist = 'The Weeknd';
-    const title = 'Blinding Lights';
-    const album = 'After Hours';
-    var (trackId, searchAnswered) = await _searchTrackPathfinder(
-      artist: artist,
-      title: title,
-      album: album,
+  /// Five tracks that all have a canvas on Spotify, probed one by one
+  /// (never in parallel: five simultaneous lookups invite a 429).
+  /// Judging the whole system on one song was wrong twice: a single
+  /// probe track can itself be the problem (a version with no canvas, a
+  /// wrong match), and then the Test condemns a working system — or, if
+  /// that one track happens to work, passes a broken one. Never consults
+  /// or records misses.
+  static const _probeTracks = <({String artist, String title, String album})>[
+    (artist: 'The Weeknd', title: 'Blinding Lights', album: 'After Hours'),
+    (artist: 'Harry Styles', title: 'As It Was', album: "Harry's House"),
+    (
+      artist: 'Miley Cyrus',
+      title: 'Flowers',
+      album: 'Endless Summer Vacation',
+    ),
+    (artist: 'Sam Smith', title: 'Unholy', album: 'Gloria'),
+    (artist: 'Dua Lipa', title: 'Levitating', album: 'Future Nostalgia'),
+  ];
+
+  /// Verifies the whole search + canvas chain against every probe track
+  /// and reports, per track, which stage failed and with which HTTP
+  /// status — so the next diagnosis runs on evidence, not on another
+  /// guess about one song. The run is capped at 120 s: on timeout the
+  /// report carries the tracks checked so far plus the timedOut flag.
+  static Future<SpotifyTestReport> probeSystem() async {
+    final clientToken = await SpotifyCanvasAuth.getClientToken();
+    final player = await SpotifyWebPlayer.read();
+    final results = <SpotifyProbeTrack>[];
+    var timedOut = false;
+    Future<void> run() async {
+      for (final t in _probeTracks) {
+        results.add(
+          await _probeTrack(
+            artist: t.artist,
+            title: t.title,
+            album: t.album,
+          ),
+        );
+      }
+    }
+
+    await run().timeout(
+      const Duration(seconds: 120),
+      onTimeout: () {
+        timedOut = true;
+      },
     );
-    if (!searchAnswered) {
+    final foundSearch = results.any((r) => r.trackId != null);
+    final withCanvas = results.where((r) => r.hasCanvas).length;
+    final result = withCanvas > 0
+        ? SpotifyTestResult.ok
+        : foundSearch
+        ? SpotifyTestResult.canvasFailed
+        : SpotifyTestResult.searchFailed;
+    return SpotifyTestReport(
+      result: result,
+      tracks: results,
+      clientTokenMinted: clientToken != null,
+      bundleComplete: player.complete,
+      timedOut: timedOut,
+    );
+  }
+
+  /// One probe track, through the same two stages playback uses: search
+  /// (Pathfinder, then v1 when it does not answer or finds nothing),
+  /// then canvas (Pathfinder, then canvaz when it does not answer or
+  /// answers without a playable URL).
+  static Future<SpotifyProbeTrack> _probeTrack({
+    required String artist,
+    required String title,
+    required String album,
+  }) async {
+    var (trackId, searchAnswered, searchStatus) =
+        await _searchTrackPathfinder(
+          artist: artist,
+          title: title,
+          album: album,
+        );
+    String? searchVia;
+    if (!searchAnswered || trackId == null) {
       final token = await SpotifyCanvasAuth.getToken();
-      if (token == null) return SpotifyTestResult.networkError;
-      (trackId, searchAnswered) = await _searchTrackV1(
+      if (token != null) {
+        final (id2, answered2, status2) = await _searchTrackV1(
+          artist: artist,
+          title: title,
+          album: album,
+          token: token,
+        );
+        if (answered2) {
+          trackId = id2;
+          searchStatus = status2;
+          searchVia = 'v1';
+        } else {
+          searchStatus = status2;
+        }
+      }
+    } else {
+      searchVia = 'Pathfinder';
+    }
+    if (trackId == null) {
+      return SpotifyProbeTrack(
         artist: artist,
         title: title,
-        album: album,
-        token: token,
+        searchStatus: searchStatus,
+        searchVia: searchVia,
+        pathfinder: const SpotifyProbeStage(answered: false),
+        canvazAttempted: false,
+        canvaz: const SpotifyProbeStage(answered: false),
       );
-      if (!searchAnswered) return SpotifyTestResult.searchFailed;
     }
-    if (trackId == null) return SpotifyTestResult.searchFailed;
-    var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
-    if (!canvasAnswered) {
+    final (canvasUrlPf, pfAnswered, pfStatus, pfDetail) =
+        await _fetchCanvasPathfinder(trackId);
+    var canvasUrl = canvasUrlPf;
+    String? canvasVia;
+    var canvazAttempted = false;
+    var canvazStage = const SpotifyProbeStage(answered: false);
+    if (canvasUrl != null) {
+      canvasVia = 'Pathfinder';
+    } else {
       final token = await SpotifyCanvasAuth.getToken();
-      if (token == null) return SpotifyTestResult.networkError;
-      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
-      if (!canvasAnswered) return SpotifyTestResult.canvasFailed;
-    } else if (canvasUrl == null) {
-      final token = await SpotifyCanvasAuth.getToken();
-      if (token == null) return SpotifyTestResult.networkError;
-      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
-      if (!canvasAnswered) return SpotifyTestResult.canvasFailed;
+      if (token != null) {
+        canvazAttempted = true;
+        final (url2, answered2, status2) = await _fetchCanvasUrl(
+          trackId,
+          token,
+        );
+        canvazStage = SpotifyProbeStage(answered: answered2, status: status2);
+        if (url2 != null) {
+          canvasUrl = url2;
+          canvasVia = 'canvaz';
+        }
+      }
     }
-    return canvasUrl != null
-        ? SpotifyTestResult.ok
-        : SpotifyTestResult.canvasFailed;
+    return SpotifyProbeTrack(
+      artist: artist,
+      title: title,
+      trackId: trackId,
+      searchStatus: searchStatus,
+      searchVia: searchVia,
+      pathfinder: SpotifyProbeStage(
+        answered: pfAnswered,
+        status: pfStatus,
+        detail: pfDetail,
+      ),
+      canvazAttempted: canvazAttempted,
+      canvaz: canvazStage,
+      canvasVia: canvasVia,
+      canvasUrl: canvasUrl,
+    );
   }
 
   static Future<bool> _isKnownMiss(String key) async {
@@ -787,14 +1021,14 @@ class SpotifyCanvasArtwork {
     // 1. Find the track: Pathfinder first; v1/search when Pathfinder
     // does not answer at all (a clean no-match falls through to v1 too).
     // A failed lookup proves nothing, so no miss is recorded for it.
-    var (trackId, searchAnswered) = await _searchTrackPathfinder(
+    var (trackId, searchAnswered, _) = await _searchTrackPathfinder(
       artist: artist,
       title: title,
       album: album,
       duration: duration,
     );
     if (!searchAnswered) {
-      (trackId, searchAnswered) = await _searchTrackV1(
+      (trackId, searchAnswered, _) = await _searchTrackV1(
         artist: artist,
         title: title,
         album: album,
@@ -803,7 +1037,7 @@ class SpotifyCanvasArtwork {
       );
       if (!searchAnswered) return null;
     } else if (trackId == null) {
-      (trackId, searchAnswered) = await _searchTrackV1(
+      (trackId, searchAnswered, _) = await _searchTrackV1(
         artist: artist,
         title: title,
         album: album,
@@ -817,12 +1051,14 @@ class SpotifyCanvasArtwork {
     // 2. Fetch the canvas: Pathfinder first; the canvaz cache when
     // Pathfinder does not answer at all, or answers with a video canvas
     // that carries no playable mp4 URL (fileId only).
-    var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
+    var (canvasUrl, canvasAnswered, _, _) = await _fetchCanvasPathfinder(
+      trackId,
+    );
     if (!canvasAnswered) {
-      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      (canvasUrl, canvasAnswered, _) = await _fetchCanvasUrl(trackId, token);
       if (!canvasAnswered) return null;
     } else if (canvasUrl == null) {
-      (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
+      (canvasUrl, canvasAnswered, _) = await _fetchCanvasUrl(trackId, token);
       if (!canvasAnswered) return null;
     }
     if (canvasUrl == null) {
@@ -832,16 +1068,18 @@ class SpotifyCanvasArtwork {
     return canvasUrl;
   }
 
-  /// One Pathfinder call. Returns the decoded body, or null when the
+  /// One Pathfinder call. Returns the decoded body plus the HTTP status
+  /// (null when the call threw before answering). A null body means the
   /// query could not be answered (network, 401 after one retry, or a
-  /// persisted-query hash the bundle no longer knows).
-  static Future<Map<String, dynamic>?> _gql(
+  /// persisted-query hash the bundle no longer knows); the status is what
+  /// the probe reports, so a 429 does not look like "no canvas".
+  static Future<(Map<String, dynamic>?, int?)> _gql(
     String operation,
     Map<String, dynamic> variables, {
     bool retried = false,
   }) async {
     final token = await SpotifyCanvasAuth.getToken();
-    if (token == null) return null;
+    if (token == null) return (null, null);
     final player = await SpotifyWebPlayer.read();
     final clientToken = await SpotifyCanvasAuth.getClientToken();
     try {
@@ -886,25 +1124,30 @@ class SpotifyCanvasArtwork {
         await SpotifyWebPlayer.read(force: true);
         return _gql(operation, variables, retried: true);
       }
-      if (res.statusCode != 200 || body == null) return null;
-      if (errors.isNotEmpty && body['data'] == null) return null;
-      return body;
+      if (res.statusCode != 200 || body == null) {
+        return (null, res.statusCode);
+      }
+      if (errors.isNotEmpty && body['data'] == null) {
+        return (null, res.statusCode);
+      }
+      return (body, res.statusCode);
     } catch (e) {
       LoggerHelper.write('$_tag: pathfinder $operation failed', e);
-      return null;
+      return (null, null);
     }
   }
 
-  /// Pathfinder searchTracks. Returns (trackId, answered). `answered`
-  /// is false only when the query itself failed (transient); a clean
-  /// answer with no strict match is (null, true) and becomes a miss.
-  static Future<(String?, bool)> _searchTrackPathfinder({
+  /// Pathfinder searchTracks. Returns (trackId, answered, status).
+  /// `answered` is false only when the query itself failed (transient);
+  /// a clean answer with no strict match is (null, true, status) and
+  /// becomes a miss.
+  static Future<(String?, bool, int?)> _searchTrackPathfinder({
     required String artist,
     required String title,
     String? album,
     Duration? duration,
   }) async {
-    final root = await _gql('searchTracks', {
+    final (root, status) = await _gql('searchTracks', {
       'searchTerm': '$artist $title'.trim(),
       'offset': 0,
       'limit': 10,
@@ -913,7 +1156,7 @@ class SpotifyCanvasArtwork {
       'includePreReleases': false,
       'includeAuthors': false,
     });
-    if (root == null) return (null, false);
+    if (root == null) return (null, false, status);
     final items = (root['data']?['searchV2']?['tracksV2']?['items'] as List?)
             ?.whereType<Map>() ??
         const [];
@@ -944,33 +1187,44 @@ class SpotifyCanvasArtwork {
         continue;
       }
       final id = uri.split(':').last;
-      if (id.isNotEmpty) return (id, true);
+      if (id.isNotEmpty) return (id, true, status);
     }
-    return (null, true);
+    return (null, true, status);
   }
 
-  /// Pathfinder canvas query. Returns (canvasUrl, answered). A video
-  /// canvas can come back with only a fileId and no plain mp4 `url` (the
-  /// web player plays those through its own video player): that is
-  /// (null, true) here, and the caller falls back to canvaz-cache, which
-  /// hands out the plain `.cnvs.mp4`.
-  static Future<(String?, bool)> _fetchCanvasPathfinder(
+  /// Pathfinder canvas query. Returns (canvasUrl, answered, status,
+  /// detail). A video canvas can come back with only a fileId and no
+  /// plain mp4 `url` (the web player plays those through its own video
+  /// player): that is (null, true, status, detail) here, and the caller
+  /// falls back to canvaz-cache, which hands out the plain `.cnvs.mp4`.
+  /// The detail says what the canvas object actually contained, so the
+  /// probe can tell a fileId-only canvas apart from "no canvas at all".
+  static Future<(String?, bool, int?, String?)> _fetchCanvasPathfinder(
     String trackId,
   ) async {
-    final root = await _gql('canvas', {'trackUri': 'spotify:track:$trackId'});
-    if (root == null) return (null, false);
-    final url = root['data']?['trackUnion']?['canvas']?['url']?.toString();
+    final (root, status) = await _gql(
+      'canvas',
+      {'trackUri': 'spotify:track:$trackId'},
+    );
+    if (root == null) return (null, false, status, null);
+    final canvas = root['data']?['trackUnion']?['canvas'];
+    if (canvas is! Map) return (null, true, status, 'sin canvas');
+    final url = canvas['url']?.toString();
+    final detail =
+        'tipo=${canvas['type']?.toString() ?? '?'} '
+        'fileId=${canvas['fileId']?.toString() ?? '?'} '
+        'url=${url ?? '?'}';
     if (url != null &&
         url.startsWith('https://') &&
         RegExp(r'\.mp4(?:[?#]|$)', caseSensitive: false).hasMatch(url)) {
-      return (url, true);
+      return (url, true, status, detail);
     }
-    return (null, true);
+    return (null, true, status, detail);
   }
 
   /// v1/search fallback (kept: it still answers some sessions, and it is
   /// what the previous release used).
-  static Future<(String?, bool)> _searchTrackV1({
+  static Future<(String?, bool, int?)> _searchTrackV1({
     required String artist,
     required String title,
     String? album,
@@ -997,7 +1251,7 @@ class SpotifyCanvasArtwork {
       if (res.statusCode == 401) {
         SpotifyCanvasAuth.invalidateToken();
         final fresh = await SpotifyCanvasAuth.getToken();
-        if (fresh == null) return (null, false);
+        if (fresh == null) return (null, false, res.statusCode);
         return _searchTrackV1(
           artist: artist,
           title: title,
@@ -1007,9 +1261,9 @@ class SpotifyCanvasArtwork {
         );
       }
       if (res.statusCode == 429 || res.statusCode >= 500) {
-        return (null, false);
+        return (null, false, res.statusCode);
       }
-      if (res.statusCode != 200) return (null, false);
+      if (res.statusCode != 200) return (null, false, res.statusCode);
       final data = SpotifyCanvasAuth._parseJson(res);
       final items =
           (data?['tracks']?['items'] as List?)?.whereType<Map>() ?? const [];
@@ -1034,12 +1288,12 @@ class SpotifyCanvasArtwork {
           continue;
         }
         final id = item['id']?.toString() ?? '';
-        if (id.isNotEmpty) return (id, true);
+        if (id.isNotEmpty) return (id, true, res.statusCode);
       }
-      return (null, true);
+      return (null, true, res.statusCode);
     } catch (e) {
       LoggerHelper.write('$_tag: search failed', e);
-      return (null, false);
+      return (null, false, null);
     }
   }
 
@@ -1147,8 +1401,9 @@ class SpotifyCanvasArtwork {
   /// never returned anything, so this fallback was dead: and it is the
   /// route that hands out the plain `.cnvs.mp4` for video canvases the
   /// Pathfinder query returns without a playable URL (fileId only). Returns
-  /// (url, answered): answered is false only when the call itself failed.
-  static Future<(String?, bool)> _fetchCanvasUrl(
+  /// (url, answered, status): answered is false only when the call itself
+  /// failed.
+  static Future<(String?, bool, int?)> _fetchCanvasUrl(
     String trackId,
     String token,
   ) async {
@@ -1174,20 +1429,20 @@ class SpotifyCanvasArtwork {
       if (res.statusCode == 401) {
         SpotifyCanvasAuth.invalidateToken();
         final fresh = await SpotifyCanvasAuth.getToken();
-        if (fresh == null) return (null, false);
+        if (fresh == null) return (null, false, res.statusCode);
         return _fetchCanvasUrl(trackId, fresh);
       }
-      if (res.statusCode != 200) return (null, false);
+      if (res.statusCode != 200) return (null, false, res.statusCode);
       final bytes = res.bodyBytes;
       final hits = _decodeCanvasResponse(bytes);
       final wantUri = 'spotify:track:$trackId';
       for (final hit in hits) {
         if (hit.trackUri == wantUri && hit.url.isNotEmpty) {
-          return (hit.url, true);
+          return (hit.url, true, res.statusCode);
         }
       }
       for (final hit in hits) {
-        if (hit.url.isNotEmpty) return (hit.url, true);
+        if (hit.url.isNotEmpty) return (hit.url, true, res.statusCode);
       }
       // Last resort: a *.cnvs.mp4 URL sitting in the raw bytes as plain
       // UTF-8, so a clip is still found if a protobuf field number above
@@ -1196,12 +1451,12 @@ class SpotifyCanvasArtwork {
         r'https://[^\s"\x00-\x1F]+\.cnvs\.mp4',
       ).firstMatch(latin1.decode(bytes))?.group(0);
       if (fallback != null && fallback.isNotEmpty) {
-        return (fallback, true);
+        return (fallback, true, res.statusCode);
       }
-      return (null, true);
+      return (null, true, res.statusCode);
     } catch (e) {
       LoggerHelper.write('$_tag: canvas fetch failed', e);
-      return (null, false);
+      return (null, false, null);
     }
   }
 }
@@ -1276,7 +1531,7 @@ class SpotifyCanvasCookieNotifier extends Notifier<String?> {
     state = null;
   }
 
-  Future<SpotifyTestResult> test() => SpotifyCanvasAuth.testConnection();
+  Future<SpotifyTestReport> test() => SpotifyCanvasAuth.testConnection();
 }
 
 final spotifyCanvasCookieProvider =

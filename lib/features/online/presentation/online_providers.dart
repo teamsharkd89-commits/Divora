@@ -744,13 +744,28 @@ Future<bool> _musicReachable() async {
 /// the error is rethrown. With no route to the API the fetch is skipped
 /// outright (it would only burn its timeouts): the cached page or the
 /// error + hint shows in ~3 s instead of after a minute of spinner.
+/// Every step is bounded, so the screen can never spin forever: the
+/// reachability probe is capped at 5 s (a DNS stall must not hold it
+/// past that), and the page fetch at 20 s (a half-up network — probe
+/// says yes, the API never answers — used to burn visitor mint +
+/// retries, ~40 s of spinner, before the fallback ran).
 final onlinePageProvider = FutureProvider.autoDispose
     .family<OnlinePage, String>((ref, browseId) async {
       try {
-        if (!await _musicReachable()) {
+        final reachable = await _musicReachable().timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => false,
+        );
+        if (!reachable) {
           throw const SocketException('offline');
         }
-        return await OnlineApi.page(browseId);
+        return await OnlineApi.page(browseId).timeout(
+          const Duration(seconds: 20),
+          onTimeout: () => throw TimeoutException(
+            'playlist page fetch timed out',
+            const Duration(seconds: 20),
+          ),
+        );
       } catch (_) {
         final cached = await OnlinePageCache.read(browseId);
         if (cached != null) return cached;

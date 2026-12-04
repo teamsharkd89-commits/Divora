@@ -58,6 +58,35 @@
   "spotifyCanvasPaste": "Pegar",
   "spotifyCanvasSearchFailed": "Conectado, pero la búsqueda de Spotify no respondió — inténtalo de nuevo",
   "spotifyCanvasSourceDesc": "Canvas de Spotify como portada animada (necesita tu cookie sp_dc)",
+  "spotifyTestSummary": "{found} de {total} con canvas",
+  "@spotifyTestSummary": {
+    "placeholders": {
+      "found": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "spotifyTestCanvasFound": "canvas",
+  "spotifyTestNoCanvas": "sin canvas",
+  "spotifyTestSearchLabel": "búsqueda",
+  "spotifyTestFailedStatus": "falló ({status})",
+  "@spotifyTestFailedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "spotifyTestNoAnswer": "sin respuesta",
+  "spotifyTestNotTried": "no intentado",
+  "spotifyTestClientTokenYes": "token de cliente: sí",
+  "spotifyTestClientTokenNo": "token de cliente: no",
+  "spotifyTestBundleLive": "datos del reproductor: en vivo",
+  "spotifyTestBundleFallback": "datos del reproductor: respaldo",
+  "spotifyTestTimedOut": "prueba cortada a los 120 s: faltan canciones por revisar",
   "unlock": "Desbloquear",
   "importLabel": "Importar",
   "showCachedSongs": "Mostrar canciones en caché en Canciones",

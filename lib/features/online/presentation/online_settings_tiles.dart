@@ -978,7 +978,7 @@ class _SpotifyCanvasCookieTileState
   final _controller = TextEditingController();
   String _lastKnown = '';
   bool _testing = false;
-  SpotifyTestResult? _testResult;
+  SpotifyTestReport? _testResult;
   Timer? _saveTimer;
 
   @override
@@ -1128,18 +1128,82 @@ class _SpotifyCanvasCookieTileState
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : Text(
-                    _testMessage(l10n, _testResult!),
-                    style: AppFonts.settingsStyle(
-                      color: _testResult == SpotifyTestResult.ok
-                          ? Colors.green
-                          : Colors.white54,
-                      fontSize: 12,
-                    ),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _testMessage(l10n, _testResult!.result),
+                        style: AppFonts.settingsStyle(
+                          color:
+                              _testResult!.result == SpotifyTestResult.ok
+                                  ? Colors.green
+                                  : Colors.white54,
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (_testResult!.tracks.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _testDetails(l10n, _testResult!),
+                          style: AppFonts.settingsStyle(
+                            color: Colors.white54,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
           ),
       ],
     );
+  }
+
+  /// The multi-track breakdown: one line per probe track plus the system
+  /// facts, so a failing Test says which stage failed for which song
+  /// instead of one generic line about one song.
+  String _testDetails(AppLocalizations l10n, SpotifyTestReport report) {
+    final lines = <String>[
+      l10n.spotifyTestSummary(report.withCanvas, report.tracks.length),
+    ];
+    for (final t in report.tracks) {
+      lines.add(_testTrackLine(l10n, t));
+    }
+    lines.add(
+      '${report.clientTokenMinted ? l10n.spotifyTestClientTokenYes : l10n.spotifyTestClientTokenNo} · '
+      '${report.bundleComplete ? l10n.spotifyTestBundleLive : l10n.spotifyTestBundleFallback}',
+    );
+    if (report.timedOut) lines.add(l10n.spotifyTestTimedOut);
+    return lines.join('\n');
+  }
+
+  String _testTrackLine(AppLocalizations l10n, SpotifyProbeTrack t) {
+    final head = '• ${t.title} — ${t.artist}';
+    if (t.hasCanvas) {
+      return '$head: ${l10n.spotifyTestCanvasFound} (${t.canvasVia})';
+    }
+    String stage(SpotifyProbeStage s, {required bool attempted}) {
+      if (!attempted) return l10n.spotifyTestNotTried;
+      if (!s.answered) {
+        return s.status != null
+            ? l10n.spotifyTestFailedStatus(s.status.toString())
+            : l10n.spotifyTestNoAnswer;
+      }
+      return l10n.spotifyTestNoCanvas;
+    }
+
+    final search = t.trackId != null
+        ? 'OK'
+        : (t.searchStatus != null
+              ? l10n.spotifyTestFailedStatus(t.searchStatus.toString())
+              : l10n.spotifyTestNoAnswer);
+    final pfDetail = t.pathfinder.detail;
+    final pf =
+        '${stage(t.pathfinder, attempted: t.trackId != null)}'
+        '${pfDetail != null && t.trackId != null ? ' ($pfDetail)' : ''}';
+    final cz = stage(t.canvaz, attempted: t.canvazAttempted);
+    return '$head: ${l10n.spotifyTestNoCanvas} '
+        '(${l10n.spotifyTestSearchLabel}: $search · '
+        'Pathfinder: $pf · canvaz: $cz)';
   }
 
   String _testMessage(AppLocalizations l10n, SpotifyTestResult result) {

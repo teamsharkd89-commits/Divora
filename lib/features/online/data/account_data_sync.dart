@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
 import 'package:looper_player/features/microg/data/account_auth.dart';
 import 'package:looper_player/features/online/data/online_api.dart';
+import 'package:looper_player/features/online/data/online_page_cache.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
 import 'package:looper_player/features/online/data/taste_profile_store.dart';
 import 'package:looper_player/features/online/data/taste_store.dart';
@@ -89,6 +92,10 @@ abstract final class AccountDataSync {
         await LocalJsonStore.write(accountPlaylistsCacheKey, [
           for (final c in playlistsShelf.collections) c.toJson(),
         ]);
+        // Every playlist page, not just the ones opened by hand: without
+        // this only the playlists the user happened to open online had a
+        // cached page, so the rest would not open offline at all.
+        _precachePlaylistPages(playlistsShelf.collections);
       }
       if (artistsShelf.collections.isNotEmpty) {
         await LocalJsonStore.write(accountArtistsCacheKey, [
@@ -123,6 +130,53 @@ abstract final class AccountDataSync {
       return const [];
     } finally {
       _syncing = false;
+    }
+  }
+
+  static bool _precaching = false;
+
+  /// Fetches every playlist page in the background so all of the user's
+  /// playlists open offline. Pages already cached are skipped, so later
+  /// syncs cost almost nothing; each fetch is paced and a failure is
+  /// logged per playlist without breaking the rest. Runs detached: the
+  /// sync returns right away. Artist pages are skipped, as before, and
+  /// Liked Music (a playlist-like list, not in the playlists shelf) is
+  /// pre-cached too.
+  static void _precachePlaylistPages(List<OnlineCollection> playlists) {
+    if (_precaching) return;
+    _precaching = true;
+    unawaited(
+      _precachePlaylistPagesAsync(playlists).whenComplete(() {
+        _precaching = false;
+      }),
+    );
+  }
+
+  static Future<void> _precachePlaylistPagesAsync(
+    List<OnlineCollection> playlists,
+  ) async {
+    try {
+      for (final c in playlists) {
+        if (c.kind != CollectionKind.playlist) continue;
+        if (c.browseId.isEmpty || c.browseId.startsWith('UC')) continue;
+        try {
+          if (await OnlinePageCache.read(c.browseId) != null) continue;
+          // page() saves the fetched page to the cache on success.
+          await OnlineApi.page(c.browseId, automatic: true);
+        } catch (e) {
+          LoggerHelper.write('$_tag: pre-cache failed for ${c.title}', e);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      try {
+        if (await OnlinePageCache.read('VLLM') == null) {
+          await OnlineApi.page('VLLM', automatic: true);
+        }
+      } catch (e) {
+        LoggerHelper.write('$_tag: pre-cache failed for Liked Music', e);
+      }
+    } catch (e) {
+      LoggerHelper.write('$_tag: playlist pre-cache failed', e);
     }
   }
 

@@ -11,7 +11,9 @@ abstract final class OnlinePageCache {
   static const _manifestKey = 'online_page_manifest_v1';
 
   /// At most this many pages are kept; the oldest is evicted first.
-  static const _maxPages = 30;
+  /// 100 covers a whole library of playlists plus the albums opened by
+  /// hand (each page is one small song-list JSON, a few dozen KB).
+  static const _maxPages = 100;
 
   static String _key(String browseId) => 'online_page_v1_$browseId';
 

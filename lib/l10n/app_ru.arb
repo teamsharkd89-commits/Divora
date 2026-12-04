@@ -58,6 +58,35 @@
   "spotifyCanvasPaste": "Paste",
   "spotifyCanvasSearchFailed": "Connected, but Spotify search did not answer — try again",
   "spotifyCanvasSourceDesc": "Spotify canvases as moving artwork (needs your sp_dc cookie below)",
+  "spotifyTestSummary": "{found} of {total} with canvas",
+  "@spotifyTestSummary": {
+    "placeholders": {
+      "found": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "spotifyTestCanvasFound": "canvas",
+  "spotifyTestNoCanvas": "no canvas",
+  "spotifyTestSearchLabel": "search",
+  "spotifyTestFailedStatus": "failed ({status})",
+  "@spotifyTestFailedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "spotifyTestNoAnswer": "no answer",
+  "spotifyTestNotTried": "not tried",
+  "spotifyTestClientTokenYes": "client token: yes",
+  "spotifyTestClientTokenNo": "client token: no",
+  "spotifyTestBundleLive": "web player data: live",
+  "spotifyTestBundleFallback": "web player data: fallback",
+  "spotifyTestTimedOut": "probe cut off at 120 s: some tracks were not checked",
   "unlock": "Разблокировать",
   "importLabel": "Импорт",
   "showCachedSongs": "Показывать кэшированные треки в «Треках»",
