@@ -2265,5 +2265,35 @@
   "ytPlaylistAddFailed": "Could not add songs to {name}. Check your connection and try again.",
   "@ytPlaylistAddFailed": {"placeholders": {"name": {"type": "String"}}},
   "ytPlaylistNotSignedIn": "Sign in with your Google account to add songs to YouTube Music playlists.",
-  "ytNoVideoIds": "These songs have no YouTube Music version, so they can't be added to that playlist."
+  "ytNoVideoIds": "These songs have no YouTube Music version, so they can't be added to that playlist.",
+  "duplicateSongAlreadyInPlaylist": "This song is already in “{name}”",
+  "@duplicateSongAlreadyInPlaylist": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "duplicateSongsAlreadyInPlaylist": "These {count} songs are already in “{name}”",
+  "@duplicateSongsAlreadyInPlaylist": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "addAnyway": "Add again",
+  "profileCardCustomize": "Customize card",
+  "profileCardColor": "Color",
+  "profileCardStyle": "Style",
+  "profileCardStyleSolid": "Solid",
+  "profileCardStyleGradient": "Gradient",
+  "profileCardStyleGlass": "Glass",
+  "profileCardAnimations": "Animations",
+  "profileCardAnimTilt": "Tilt on drag",
+  "profileCardAnimSway": "Gentle sway",
+  "profileCardAnimShimmer": "Animated shine"
 }

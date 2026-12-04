@@ -2265,5 +2265,35 @@
   "ytPlaylistAddFailed": "No se pudieron agregar canciones a {name}. Revisa tu conexión e inténtalo de nuevo.",
   "@ytPlaylistAddFailed": {"placeholders": {"name": {"type": "String"}}},
   "ytPlaylistNotSignedIn": "Inicia sesión con tu cuenta de Google para agregar canciones a las listas de YouTube Music.",
-  "ytNoVideoIds": "Estas canciones no tienen versión de YouTube Music, así que no se pueden agregar a esa lista."
+  "ytNoVideoIds": "Estas canciones no tienen versión de YouTube Music, así que no se pueden agregar a esa lista.",
+  "duplicateSongAlreadyInPlaylist": "Esta canción ya está en «{name}»",
+  "@duplicateSongAlreadyInPlaylist": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "duplicateSongsAlreadyInPlaylist": "Estas {count} canciones ya están en «{name}»",
+  "@duplicateSongsAlreadyInPlaylist": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "addAnyway": "Agregar de nuevo",
+  "profileCardCustomize": "Personalizar tarjeta",
+  "profileCardColor": "Color",
+  "profileCardStyle": "Estilo",
+  "profileCardStyleSolid": "Sólido",
+  "profileCardStyleGradient": "Degradado",
+  "profileCardStyleGlass": "Cristal",
+  "profileCardAnimations": "Animaciones",
+  "profileCardAnimTilt": "Inclinación al arrastrar",
+  "profileCardAnimSway": "Balanceo suave",
+  "profileCardAnimShimmer": "Brillo animado"
 }

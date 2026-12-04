@@ -11,6 +11,7 @@ import 'package:looper_player/core/theme/app_fonts.dart';
 import 'package:looper_player/core/utils/l10n.dart';
 import 'package:looper_player/features/online/data/account_data_sync.dart';
 import 'package:looper_player/features/online/data/online_api.dart';
+import 'package:looper_player/features/online/data/online_page_cache.dart';
 import 'package:looper_player/features/online/data/parsers.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/playlists/data/services/playlist_service.dart';
@@ -44,7 +45,16 @@ Future<String?> showAddToPlaylistSheet(
   if (choice == null || !context.mounted) return null;
 
   if (choice is Playlist) {
-    await PlaylistService.addSongsToPlaylist(choice, songs);
+    final already =
+        songs.where((song) => choice.songPaths.contains(song.path)).length;
+    if (await _cancelDuplicateAdd(context, choice.name, already)) {
+      return null;
+    }
+    await PlaylistService.addSongsToPlaylist(
+      choice,
+      songs,
+      allowDuplicates: already > 0,
+    );
     return choice.name;
   }
 
@@ -61,7 +71,16 @@ Future<String?> showAddToPlaylistSheet(
       .nameEqualTo(name)
       .findFirst();
   if (sameName != null) {
-    await PlaylistService.addSongsToPlaylist(sameName, songs);
+    final already =
+        songs.where((song) => sameName.songPaths.contains(song.path)).length;
+    if (await _cancelDuplicateAdd(context, sameName.name, already)) {
+      return null;
+    }
+    await PlaylistService.addSongsToPlaylist(
+      sameName,
+      songs,
+      allowDuplicates: already > 0,
+    );
   } else {
     await PlaylistService.createWithSongs(name, songs);
   }
@@ -87,6 +106,18 @@ Future<String?> _addToOnlinePlaylist(
   if (videoIds.isEmpty) {
     _showSnack(context, l10n.ytNoVideoIds);
     return null;
+  }
+  // The cached page of this list, if it was ever opened online, says
+  // which songs it already holds — a free check, no network. Without a
+  // cached page there is nothing to check against and the add goes ahead
+  // unwarned (YouTube itself may still dedupe server-side).
+  final cachedPage = await OnlinePageCache.read(collection.browseId);
+  if (cachedPage != null) {
+    final cachedIds = {for (final song in cachedPage.songs) song.videoId};
+    final already = videoIds.where(cachedIds.contains).length;
+    if (await _cancelDuplicateAdd(context, collection.title, already)) {
+      return null;
+    }
   }
   OnlinePlaylistAddResult result;
   try {
@@ -123,6 +154,46 @@ Future<String?> _addToOnlinePlaylist(
         : l10n.addedToYtPlaylist(result.added, collection.title),
   );
   return collection.title;
+}
+
+/// Warns when [alreadyCount] of the songs are already in [playlistName]
+/// and asks whether to add them again. Returns true when the add must NOT
+/// proceed (the user picked Cancel or dismissed the dialog), false when
+/// there is nothing to warn about or the user confirmed adding again.
+/// Cancel is the default: dismissing the dialog and the back gesture both
+/// leave the playlist untouched.
+Future<bool> _cancelDuplicateAdd(
+  BuildContext context,
+  String playlistName,
+  int alreadyCount,
+) async {
+  if (alreadyCount <= 0) return false;
+  final l10n = context.l10n;
+  final confirmed = await showTaskDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      backgroundColor: Theme.of(dialogContext).colorScheme.surfaceContainer,
+      title: Text(
+        alreadyCount == 1
+            ? l10n.duplicateSongAlreadyInPlaylist(playlistName)
+            : l10n.duplicateSongsAlreadyInPlaylist(
+                alreadyCount,
+                playlistName,
+              ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(l10n.cancel),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(l10n.addAnyway),
+        ),
+      ],
+    ),
+  );
+  return confirmed != true;
 }
 
 void _showSnack(BuildContext context, String message) {
@@ -187,6 +258,10 @@ class _AddToPlaylistSheet extends ConsumerWidget {
     final connected = ref.watch(isOnlineConnectedProvider);
     final accent = Theme.of(context).colorScheme.primary;
     final paths = {for (final song in songs) song.path};
+    final addingVideoIds = {
+      for (final song in songs)
+        if (song.videoId != null) song.videoId!,
+    };
     final showBoth = playlists.isNotEmpty && onlinePlaylists.isNotEmpty;
     final isEmpty =
         playlists.isEmpty && onlinePlaylists.isEmpty && !onlineAsync.isLoading;
@@ -273,7 +348,10 @@ class _AddToPlaylistSheet extends ConsumerWidget {
                     if (onlinePlaylists.isNotEmpty) ...[
                       if (showBoth) _SectionLabel(l10n.ytMusic),
                       for (final collection in onlinePlaylists)
-                        _OnlineRow(collection: collection),
+                        _OnlineRow(
+                          collection: collection,
+                          addingVideoIds: addingVideoIds,
+                        ),
                     ],
                   ],
                   if (!connected)
@@ -389,14 +467,31 @@ class _LocalRow extends StatelessWidget {
   }
 }
 
-class _OnlineRow extends StatelessWidget {
+class _OnlineRow extends StatefulWidget {
   final OnlineCollection collection;
 
-  const _OnlineRow({required this.collection});
+  /// Video ids of the songs being added, for the "already in this list"
+  /// check below.
+  final Set<String> addingVideoIds;
+
+  const _OnlineRow({required this.collection, required this.addingVideoIds});
+
+  @override
+  State<_OnlineRow> createState() => _OnlineRowState();
+}
+
+class _OnlineRowState extends State<_OnlineRow> {
+  /// Read once: the cached page of this list, if it was ever opened
+  /// online. Lists without a cached page get no check mark — fetching
+  /// every list's page over the network just to render the sheet would
+  /// be far too heavy, and the warning dialog still guards the add.
+  late final Future<OnlinePage?> _cachedPage =
+      OnlinePageCache.read(widget.collection.browseId);
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final collection = widget.collection;
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: () {
@@ -491,6 +586,28 @@ class _OnlineRow extends StatelessWidget {
                   ),
                 ],
               ),
+            ),
+            // Already holds every song being added (cached page only;
+            // lists never opened online show no mark).
+            FutureBuilder<OnlinePage?>(
+              future: _cachedPage,
+              builder: (context, snapshot) {
+                final cached = snapshot.data;
+                if (cached == null || widget.addingVideoIds.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                final cachedIds = {
+                  for (final song in cached.songs) song.videoId,
+                };
+                if (!widget.addingVideoIds.every(cachedIds.contains)) {
+                  return const SizedBox.shrink();
+                }
+                return Icon(
+                  LucideIcons.checkCircle2,
+                  size: 20,
+                  color: Theme.of(context).colorScheme.primary,
+                );
+              },
             ),
           ],
         ),

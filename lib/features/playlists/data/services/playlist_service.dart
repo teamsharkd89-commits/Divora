@@ -36,20 +36,28 @@ class PlaylistService {
   }
 
   /// Bulk form of [addSongToPlaylist] for multi-select: one write for the
-  /// whole batch instead of one per song.
-  static Future<void> addSongsToPlaylist(
+  /// whole batch instead of one per song. Returns how many paths were
+  /// actually appended, so the caller can tell a no-op from an add.
+  ///
+  /// By default a song already in the playlist is skipped (as before);
+  /// [allowDuplicates] appends it again instead — the "Agregar de nuevo"
+  /// answer to the duplicate warning in the add-to-playlist sheet.
+  static Future<int> addSongsToPlaylist(
     Playlist playlist,
-    List<Song> songs,
-  ) async {
+    List<Song> songs, {
+    bool allowDuplicates = false,
+  }) async {
     final existing = playlist.songPaths.toSet();
     // Set.add() returns false for a path already seen, so this filters out
     // both paths already in the playlist and duplicates within `songs`
     // itself in one pass instead of a separate dedupe step.
-    final newPaths = songs
-        .map((s) => s.path)
-        .where((path) => existing.add(path))
-        .toList();
-    if (newPaths.isEmpty) return;
+    final newPaths = allowDuplicates
+        ? songs.map((s) => s.path).toList()
+        : songs
+              .map((s) => s.path)
+              .where((path) => existing.add(path))
+              .toList();
+    if (newPaths.isEmpty) return 0;
     await OnlinePlayback.persist(songs);
 
     final updatedPaths = List<String>.from(playlist.songPaths)
@@ -60,6 +68,7 @@ class PlaylistService {
       playlist.dateModified = DateTime.now();
       await DbService.isar.playlists.put(playlist);
     });
+    return newPaths.length;
   }
 
   static Future<void> removeSongFromPlaylist(
