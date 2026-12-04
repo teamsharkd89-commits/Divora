@@ -244,6 +244,11 @@ class AnimatedArtworkService {
     return null;
   }
 
+  /// Persist [artwork] in the motion-artwork index (used by the canvas
+  /// scan for entries it built itself, e.g. the YouTube fallback).
+  Future<void> saveArtwork(AnimatedArtwork artwork) =>
+      _saveCache(artwork);
+
   Future<void> _saveCache(AnimatedArtwork artwork) async {
     _memoryCache[artwork.key] = artwork;
     final raw = await LocalJsonStore.read(_indexKey);
@@ -308,16 +313,12 @@ class AnimatedArtworkService {
     final title = song.title.isNotEmpty ? song.title : null;
     if (artist == null || title == null) return null;
     if (!await isNetworkPermitted()) return null;
-    final key = keyForSong(song);
-    final cached = await getCached(key);
-    if (cached != null && cached.hasMotion) {
-      _triggerBackgroundDownload(cached);
-      return cached;
-    }
     // Spotify canvases are per-track: key the lookup and the cache entry
     // by track, not by album. An album key let one track's miss block the
     // whole album, and one track's canvas stand in for every other track
-    // of the album.
+    // of the album — and it let an Apple video cached for the album come
+    // back here as if it were this track's Spotify canvas. Only a
+    // per-track entry stamped 'spotify' counts as a Spotify canvas.
     final spotifyKey = SpotifyCanvasArtwork.trackKey(artist, title);
     final spotifyCached = await getCached(spotifyKey);
     if (spotifyCached != null && spotifyCached.hasMotion) {
@@ -339,6 +340,7 @@ class AnimatedArtworkService {
       urlTall: url,
       fetchedAt: DateTime.now().millisecondsSinceEpoch,
       hasMotion: true,
+      source: 'spotify',
     );
     await _saveCache(art);
     _triggerBackgroundDownload(art);
@@ -386,6 +388,7 @@ class AnimatedArtworkService {
             urlTall: url,
             fetchedAt: DateTime.now().millisecondsSinceEpoch,
             hasMotion: true,
+            source: 'spotify',
           );
           await _saveCache(art);
           return art;
@@ -419,6 +422,7 @@ class AnimatedArtworkService {
             urlWide: yt.urlWide,
             fetchedAt: DateTime.now().millisecondsSinceEpoch,
             hasMotion: true,
+            source: 'youtube',
           );
           await _saveCache(art);
           return art;
@@ -719,6 +723,7 @@ class AnimatedArtworkService {
                   urlTall: tl,
                   fetchedAt: DateTime.now().millisecondsSinceEpoch,
                   hasMotion: true,
+                  source: 'apple',
                 );
                 await _saveCache(art);
                 _triggerBackgroundDownload(art);
@@ -759,6 +764,7 @@ class AnimatedArtworkService {
             urlTall: tall,
             fetchedAt: DateTime.now().millisecondsSinceEpoch,
             hasMotion: true,
+            source: 'apple',
           );
           await _saveCache(artwork);
           _triggerBackgroundDownload(artwork);
@@ -827,6 +833,7 @@ class AnimatedArtworkService {
                   urlTall: null,
                   fetchedAt: DateTime.now().millisecondsSinceEpoch,
                   hasMotion: true,
+                  source: 'tidal',
                 );
                 await _saveCache(art);
                 _triggerBackgroundDownload(art);
@@ -1540,6 +1547,15 @@ final animatedArtworkForSongProvider = FutureProvider.autoDispose
                     trackCached.localPathTall != null)) {
               return trackCached;
             }
+          }
+          // When the selected source uses Spotify, a Spotify canvas for
+          // this exact track wins over a cached video from another source
+          // (an Apple/YouTube entry cached under the album key is not
+          // this song's canvas). The lookup answers from the per-track
+          // cache when it already has it, and stays quiet otherwise.
+          if (settings.source.usesSpotify) {
+            final sp = await spotify();
+            if (sp != null && playable(sp)) return sp;
           }
           AnimatedArtworkService.instance._triggerBackgroundDownload(cached);
           return cached;

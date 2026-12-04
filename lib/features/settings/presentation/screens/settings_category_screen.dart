@@ -373,6 +373,7 @@ class SettingsCategoryScreen extends ConsumerWidget {
             IncludeSystemAndMessagingAudioTile(),
             ShowCachedSongsTile(),
             RescanLibraryTile(),
+            ScanCanvasTile(),
             ResetLibraryTile(),
           ],
         ),

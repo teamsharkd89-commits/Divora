@@ -5,6 +5,7 @@ import 'package:looper_player/features/settings/presentation/widgets/settings_wi
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
+import 'package:looper_player/features/artwork/data/canvas_scan_service.dart';
 import 'package:looper_player/features/library/presentation/providers/library/library_notifier.dart';
 import 'package:looper_player/features/playback/data/lyrics_fetcher.dart';
 import 'package:looper_player/features/playback/presentation/providers/lyrics/lyrics_notifier.dart';
@@ -264,6 +265,59 @@ class RescanLibraryTile extends ConsumerWidget {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(l10n.scanningLibrary)));
+      },
+    );
+  }
+}
+
+/// Escanear Canvas: checks every song for a canvas in the selected
+/// source and downloads the missing ones (see canvas_scan_service.dart).
+/// Tap again while it runs to cancel after the current song.
+class ScanCanvasTile extends ConsumerWidget {
+  const ScanCanvasTile({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context)!;
+    final scan = ref.watch(canvasScanProvider);
+    final String subtitle;
+    if (scan.scanning) {
+      subtitle =
+          '${l10n.canvasScanScanning(scan.checked, scan.total)}\n${scan.currentLabel}';
+    } else if (scan.finished && scan.error == 'noNetwork') {
+      subtitle = l10n.canvasScanNoNetwork;
+    } else if (scan.finished && scan.error == null) {
+      subtitle = l10n.canvasScanSummary(
+        scan.checked,
+        scan.downloaded,
+        scan.replaced,
+        scan.noCanvas,
+      );
+    } else {
+      subtitle = l10n.canvasScanDesc;
+    }
+    return ListTile(
+      leading: const Icon(LucideIcons.film),
+      title: Text(l10n.canvasScan, style: _tileTitleStyle()),
+      subtitle: Text(subtitle, style: _tileSubtitleStyle()),
+      trailing: scan.scanning
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(
+              LucideIcons.chevronRight,
+              color: Colors.white30,
+              size: 18,
+            ),
+      onTap: () {
+        AppHaptics.medium();
+        if (scan.scanning) {
+          ref.read(canvasScanProvider.notifier).cancel();
+        } else {
+          ref.read(canvasScanProvider.notifier).start();
+        }
       },
     );
   }

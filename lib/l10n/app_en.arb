@@ -68,6 +68,37 @@
   "@allSongsEyebrow": {
     "description": "Small first line above \"Songs\" in the Songs tab title"
   },
+  "canvasScan": "Scan Canvases",
+  "canvasScanDesc": "Checks your songs and downloads the missing canvases for the source you selected",
+  "canvasScanScanning": "Scanning… {checked} of {total}",
+  "@canvasScanScanning": {
+    "placeholders": {
+      "checked": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "canvasScanSummary": "{checked} checked · {downloaded} downloaded · {replaced} replaced · {noCanvas} without canvas",
+  "@canvasScanSummary": {
+    "placeholders": {
+      "checked": {
+        "type": "int"
+      },
+      "downloaded": {
+        "type": "int"
+      },
+      "replaced": {
+        "type": "int"
+      },
+      "noCanvas": {
+        "type": "int"
+      }
+    }
+  },
+  "canvasScanNoNetwork": "Turn on animated artwork and connect to the internet to scan",
   "spotifyCanvasCanvasFailed": "Song found, but Spotify returned no canvas for it",
   "spotifyCanvasClear": "Clear",
   "spotifyCanvasConnected": "Connected to Spotify",

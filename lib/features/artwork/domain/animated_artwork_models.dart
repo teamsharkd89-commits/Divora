@@ -174,6 +174,10 @@ class AnimatedArtwork {
   final String? localPathTall;
   final int fetchedAt;
   final bool hasMotion;
+  /// Which source this entry came from ('spotify', 'apple', 'tidal',
+  /// 'youtube'). Null on entries saved before this field existed: those
+  /// are treated as unknown, never as proof of a source.
+  final String? source;
   // Artist banner only (doc 26 §3.2).
   final String? urlWide;
   final String? stillUrl;
@@ -190,6 +194,7 @@ class AnimatedArtwork {
     this.localPathTall,
     required this.fetchedAt,
     required this.hasMotion,
+    this.source,
     this.urlWide,
     this.stillUrl,
     this.logoUrl,
@@ -235,6 +240,7 @@ class AnimatedArtwork {
     String? localPathTall,
     int? fetchedAt,
     bool? hasMotion,
+    String? source,
   }) {
     return AnimatedArtwork(
       key: key ?? this.key,
@@ -246,6 +252,7 @@ class AnimatedArtwork {
       localPathTall: localPathTall ?? this.localPathTall,
       fetchedAt: fetchedAt ?? this.fetchedAt,
       hasMotion: hasMotion ?? this.hasMotion,
+      source: source ?? this.source,
       urlWide: urlWide,
       stillUrl: stillUrl,
       logoUrl: logoUrl,
@@ -263,6 +270,7 @@ class AnimatedArtwork {
     'localPathTall': localPathTall,
     'fetchedAt': fetchedAt,
     'hasMotion': hasMotion,
+    if (source != null) 'source': source,
     if (urlWide != null) 'urlWide': urlWide,
     if (stillUrl != null) 'stillUrl': stillUrl,
     if (logoUrl != null) 'logoUrl': logoUrl,
@@ -280,6 +288,7 @@ class AnimatedArtwork {
       localPathTall: json['localPathTall'] as String?,
       fetchedAt: json['fetchedAt'] as int? ?? 0,
       hasMotion: json['hasMotion'] as bool? ?? false,
+      source: json['source'] as String?,
       urlWide: json['urlWide'] as String?,
       stillUrl: json['stillUrl'] as String?,
       logoUrl: json['logoUrl'] as String?,

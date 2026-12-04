@@ -815,7 +815,8 @@ class SpotifyCanvasArtwork {
     if (trackId == null) return null;
 
     // 2. Fetch the canvas: Pathfinder first; the canvaz cache when
-    // Pathfinder does not answer at all.
+    // Pathfinder does not answer at all, or answers with a video canvas
+    // that carries no playable mp4 URL (fileId only).
     var (canvasUrl, canvasAnswered) = await _fetchCanvasPathfinder(trackId);
     if (!canvasAnswered) {
       (canvasUrl, canvasAnswered) = await _fetchCanvasUrl(trackId, token);
@@ -854,6 +855,7 @@ class SpotifyCanvasArtwork {
               'App-Platform': 'WebPlayer',
               'User-Agent': _userAgent,
               'Referer': 'https://open.spotify.com/',
+              'Accept-Language': 'en',
               if (clientToken != null) 'Client-Token': clientToken,
             },
             body: jsonEncode({
@@ -947,7 +949,11 @@ class SpotifyCanvasArtwork {
     return (null, true);
   }
 
-  /// Pathfinder canvas query. Returns (canvasUrl, answered).
+  /// Pathfinder canvas query. Returns (canvasUrl, answered). A video
+  /// canvas can come back with only a fileId and no plain mp4 `url` (the
+  /// web player plays those through its own video player): that is
+  /// (null, true) here, and the caller falls back to canvaz-cache, which
+  /// hands out the plain `.cnvs.mp4`.
   static Future<(String?, bool)> _fetchCanvasPathfinder(
     String trackId,
   ) async {
@@ -1037,7 +1043,111 @@ class SpotifyCanvasArtwork {
     }
   }
 
-  /// canvaz-cache fallback (kept: it still answers some sessions).
+  /// The iOS app user agent spclient expects: it gates canvaz-cache to
+  /// Spotify's own apps by user agent and turns the web player's UA away
+  /// (BitChord's SpotifyCanvas.SPOTIFY_APP_UA).
+  static const _spclientUserAgent =
+      'Spotify/9.0.34.593 iOS/18.4 (iPhone15,3)';
+
+  /// Minimal protobuf varint writer (hand-rolled: the message shapes are
+  /// tiny — one string in, a handful of strings out — and pulling in a
+  /// protobuf dependency for them is not worth it).
+  static Uint8List _protoVarint(int value) {
+    final out = <int>[];
+    var v = value;
+    while (true) {
+      final b = v & 0x7f;
+      v >>= 7;
+      if (v == 0) {
+        out.add(b);
+        break;
+      }
+      out.add(b | 0x80);
+    }
+    return Uint8List.fromList(out);
+  }
+
+  static Uint8List _protoLengthDelimited(int field, List<int> payload) {
+    final tag = _protoVarint((field << 3) | 2);
+    final len = _protoVarint(payload.length);
+    return Uint8List.fromList([...tag, ...len, ...payload]);
+  }
+
+  /// `CanvasRequest { repeated Track tracks = 1; Track { string track_uri = 1; } }`
+  static Uint8List _encodeCanvasRequest(String trackUri) {
+    final inner = _protoLengthDelimited(1, utf8.encode(trackUri));
+    return _protoLengthDelimited(1, inner);
+  }
+
+  /// `CanvasResponse { repeated Canvas canvases = 1; }`,
+  /// `Canvas { id = 1; canvas_url = 2; ...; track_uri = 5; }` — only the
+  /// fields this needs are read, everything else is skipped.
+  static List<({String? id, String url, String? trackUri})>
+      _decodeCanvasResponse(Uint8List bytes) {
+    final hits = <({String? id, String url, String? trackUri})>[];
+    try {
+      final r = _ProtoReader(bytes);
+      while (!r.isAtEnd) {
+        final tag = r.readVarint();
+        if (tag == 0) break;
+        if ((tag >> 3) == 1 && (tag & 7) == 2) {
+          final hit = _decodeCanvas(r.readBytes());
+          if (hit != null) hits.add(hit);
+        } else {
+          r.skipField(tag & 7);
+        }
+      }
+    } catch (_) {
+      // A half-parsed response still yields whatever was decoded.
+    }
+    return hits;
+  }
+
+  static ({String? id, String url, String? trackUri})? _decodeCanvas(
+    Uint8List bytes,
+  ) {
+    try {
+      String? id;
+      String? url;
+      String? trackUri;
+      final r = _ProtoReader(bytes);
+      while (!r.isAtEnd) {
+        final tag = r.readVarint();
+        if (tag == 0) break;
+        final field = tag >> 3;
+        final wire = tag & 7;
+        if (wire != 2) {
+          r.skipField(wire);
+          continue;
+        }
+        final value = utf8.decode(r.readBytes());
+        switch (field) {
+          case 1:
+            id = value;
+          case 2:
+            url = value;
+          case 5:
+            trackUri = value;
+        }
+      }
+      if (url == null || url.isEmpty) return null;
+      return (id: id, url: url, trackUri: trackUri);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// canvaz-cache fallback (BitChord's SpotifyCanvas.fetchCanvasViaCanvaz).
+  ///
+  /// This is NOT a JSON GET: spclient wants a POST with a protobuf body
+  /// (`CanvasRequest { tracks: [{track_uri}] }`) and answers protobuf
+  /// (`CanvasResponse { canvases: [{id, canvas_url, track_uri}] }`), and it
+  /// gates the path to Spotify's own apps by user agent — the web player's
+  /// UA is turned away. The old GET with `?ids=` and the web-player UA
+  /// never returned anything, so this fallback was dead: and it is the
+  /// route that hands out the plain `.cnvs.mp4` for video canvases the
+  /// Pathfinder query returns without a playable URL (fileId only). Returns
+  /// (url, answered): answered is false only when the call itself failed.
   static Future<(String?, bool)> _fetchCanvasUrl(
     String trackId,
     String token,
@@ -1045,15 +1155,20 @@ class SpotifyCanvasArtwork {
     try {
       final clientToken = await SpotifyCanvasAuth.getClientToken();
       final res = await http
-          .get(
-            Uri.https('spclient.wg.spotify.com',
-                '/canvaz-cache/v0/canvases', {'ids': trackId}),
+          .post(
+            Uri.https(
+              'spclient.wg.spotify.com',
+              '/canvaz-cache/v0/canvases',
+            ),
             headers: {
               'Authorization': 'Bearer $token',
-              'User-Agent': _userAgent,
-              'Accept': 'application/json',
+              'User-Agent': _spclientUserAgent,
+              'Accept': 'application/protobuf',
+              'Content-Type': 'application/protobuf',
+              'Accept-Language': 'en',
               if (clientToken != null) 'Client-Token': clientToken,
             },
+            body: _encodeCanvasRequest('spotify:track:$trackId'),
           )
           .timeout(_tokenTimeout);
       if (res.statusCode == 401) {
@@ -1063,19 +1178,82 @@ class SpotifyCanvasArtwork {
         return _fetchCanvasUrl(trackId, fresh);
       }
       if (res.statusCode != 200) return (null, false);
-      final data = SpotifyCanvasAuth._parseJson(res);
-      final canvases =
-          (data?['canvases'] as List?)?.whereType<Map>() ?? const [];
-      for (final c in canvases) {
-        final url =
-            c['canvasUrl']?.toString() ?? c['url']?.toString() ?? '';
-        if (url.isNotEmpty) return (url, true);
+      final bytes = res.bodyBytes;
+      final hits = _decodeCanvasResponse(bytes);
+      final wantUri = 'spotify:track:$trackId';
+      for (final hit in hits) {
+        if (hit.trackUri == wantUri && hit.url.isNotEmpty) {
+          return (hit.url, true);
+        }
+      }
+      for (final hit in hits) {
+        if (hit.url.isNotEmpty) return (hit.url, true);
+      }
+      // Last resort: a *.cnvs.mp4 URL sitting in the raw bytes as plain
+      // UTF-8, so a clip is still found if a protobuf field number above
+      // turns out to be stale.
+      final fallback = RegExp(
+        r'https://[^\s"\x00-\x1F]+\.cnvs\.mp4',
+      ).firstMatch(latin1.decode(bytes))?.group(0);
+      if (fallback != null && fallback.isNotEmpty) {
+        return (fallback, true);
       }
       return (null, true);
     } catch (e) {
       LoggerHelper.write('$_tag: canvas fetch failed', e);
       return (null, false);
     }
+  }
+}
+
+/// Minimal protobuf reader: varints, length-delimited blobs, field
+/// skipping. Throws FormatException on truncated or malformed input; callers
+/// catch it and keep whatever was decoded so far.
+class _ProtoReader {
+  _ProtoReader(this.bytes);
+
+  final Uint8List bytes;
+  int pos = 0;
+
+  bool get isAtEnd => pos >= bytes.length;
+
+  int readVarint() {
+    var result = 0;
+    var shift = 0;
+    while (pos < bytes.length) {
+      final b = bytes[pos++];
+      result |= (b & 0x7f) << shift;
+      if ((b & 0x80) == 0) return result;
+      shift += 7;
+      if (shift > 63) throw const FormatException('varint too long');
+    }
+    throw const FormatException('truncated varint');
+  }
+
+  Uint8List readBytes() {
+    final len = readVarint();
+    if (len < 0 || pos + len > bytes.length) {
+      throw const FormatException('truncated field');
+    }
+    final out = bytes.sublist(pos, pos + len);
+    pos += len;
+    return out;
+  }
+
+  void skipField(int wire) {
+    switch (wire) {
+      case 0:
+        readVarint();
+      case 1:
+        pos += 8;
+      case 2:
+        pos += readVarint();
+      case 5:
+        pos += 4;
+      default:
+        throw FormatException('unknown wire type $wire');
+    }
+    if (pos > bytes.length) throw const FormatException('overrun');
   }
 }
 
