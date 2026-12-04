@@ -156,6 +156,15 @@
   "queueSwipePlayNext": "{song} sonará a continuación",
   "queueSwipeAddLabel": "A la cola",
   "queueSwipeFirstLabel": "Sonará primero",
+  "queueRemovedFromQueue": "\"{song}\" se eliminó de la cola",
+  "@queueRemovedFromQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "queueDragHandleTooltip": "Mantén pulsado para reordenar",
   "@queueSwipeAddedToQueue": {
     "placeholders": {
       "song": {

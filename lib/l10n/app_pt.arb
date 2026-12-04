@@ -156,6 +156,15 @@
   "queueSwipePlayNext": "{song} will play next",
   "queueSwipeAddLabel": "To the queue",
   "queueSwipeFirstLabel": "Plays first",
+  "queueRemovedFromQueue": "\"{song}\" removed from the queue",
+  "@queueRemovedFromQueue": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "queueDragHandleTooltip": "Hold to reorder",
   "@queueSwipeAddedToQueue": {
     "placeholders": {
       "song": {

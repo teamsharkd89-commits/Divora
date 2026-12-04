@@ -351,14 +351,33 @@ class _QueueBottomSheetState extends ConsumerState<QueueBottomSheet>
                         Widget itemTile = Material(
                           color: Colors.transparent,
                           child: ListTile(
-                            leading: ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: OptimizedImage(
-                                imagePath: song.artPath,
-                                width: 46,
-                                height: 46,
-                                fit: BoxFit.cover,
-                              ),
+                            leading: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                ReorderableDelayedDragStartListener(
+                                  index: index,
+                                  child: Tooltip(
+                                    message: l10n.queueDragHandleTooltip,
+                                    child: const Padding(
+                                      padding: EdgeInsets.only(right: 2),
+                                      child: Icon(
+                                        Icons.drag_handle,
+                                        color: Colors.grey,
+                                        size: 22,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(10),
+                                  child: OptimizedImage(
+                                    imagePath: song.artPath,
+                                    width: 46,
+                                    height: 46,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                              ],
                             ),
                             title: Text(
                               song.title,
@@ -389,19 +408,56 @@ class _QueueBottomSheetState extends ConsumerState<QueueBottomSheet>
                                       ),
                                     ),
                                   )
-                                : IconButton(
-                                    icon: const Icon(
-                                      LucideIcons.ellipsisVertical,
-                                      color: Colors.grey,
-                                      size: 18,
-                                    ),
-                                    onPressed: () {
-                                      showSongOptionsBottomSheet(
-                                        context: context,
-                                        ref: ref,
-                                        song: song,
-                                      );
-                                    },
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      IconButton(
+                                        tooltip: l10n.removeFromQueue,
+                                        icon: const Icon(
+                                          LucideIcons.trash2,
+                                          color: Colors.grey,
+                                          size: 18,
+                                        ),
+                                        onPressed: () {
+                                          AppHaptics.light();
+                                          ref
+                                              .read(
+                                                playbackProvider.notifier,
+                                              )
+                                              .removeFromQueue(absoluteIndex);
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                l10n.queueRemovedFromQueue(
+                                                  song.title,
+                                                ),
+                                              ),
+                                              behavior:
+                                                  SnackBarBehavior.floating,
+                                              duration: const Duration(
+                                                seconds: 2,
+                                              ),
+                                            ),
+                                          );
+                                        },
+                                      ),
+                                      IconButton(
+                                        icon: const Icon(
+                                          LucideIcons.ellipsisVertical,
+                                          color: Colors.grey,
+                                          size: 18,
+                                        ),
+                                        onPressed: () {
+                                          showSongOptionsBottomSheet(
+                                            context: context,
+                                            ref: ref,
+                                            song: song,
+                                          );
+                                        },
+                                      ),
+                                    ],
                                   ),
                             onTap: () {
                               ref
