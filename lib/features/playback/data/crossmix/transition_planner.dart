@@ -15,7 +15,7 @@ class TransitionPlanner {
     bool isSleepTimerAtEnd = false,
     bool isManualUserSkip = false,
   }) {
-    // 1. Setting is off
+    // 1. Setting is off (Desactivado uses the gapless hand-over instead)
     if (!settings.crossfadeEnabled) return true;
 
     // 2. Missing songs
@@ -32,14 +32,29 @@ class TransitionPlanner {
     final nextDurationSecs = (nextSong.duration ?? 0) / 1000.0;
     if (curDurationSecs < 45.0 || nextDurationSecs < 45.0) return true;
 
-    // 6. Same album in order (must play gapless)
-    if (_isConsecutiveAlbumTrack(currentSong, nextSong)) return true;
+    // 6. Same album in order (must play gapless, not crossfaded)
+    if (isConsecutiveAlbumTrack(currentSong, nextSong)) return true;
 
     return false;
   }
 
+  /// Evaluates whether two consecutive tracks should use the gapless
+  /// hand-over (pre-load the next song, swap instantly at the end). Used
+  /// for Desactivado and for consecutive album tracks in every mode.
+  static bool shouldSkipGapless({
+    required Song? currentSong,
+    required Song? nextSong,
+    bool isRepeatOne = false,
+    bool isSleepTimerAtEnd = false,
+  }) {
+    if (currentSong == null || nextSong == null) return true;
+    if (isRepeatOne) return true;
+    if (isSleepTimerAtEnd) return true;
+    return false;
+  }
+
   /// True if nextSong is the consecutive next track on the same album.
-  static bool _isConsecutiveAlbumTrack(Song a, Song b) {
+  static bool isConsecutiveAlbumTrack(Song a, Song b) {
     if (a.album == null || b.album == null) return false;
     final albumA = a.album!.trim().toLowerCase();
     final albumB = b.album!.trim().toLowerCase();
@@ -53,6 +68,62 @@ class TransitionPlanner {
     }
 
     return false;
+  }
+
+  /// Automatic overlap length in milliseconds, Prism-style
+  /// (MixEngine.autoLengthMs): the outgoing song's fade-out when it fades
+  /// out, else the incoming song's quiet intro (at most 4 s), else 1.5 s.
+  /// 6 s when neither song has been analysed yet. Always 1.5-12 s.
+  static int autoLengthMs(
+    CrossmixAnalysis? outgoing,
+    CrossmixAnalysis? incoming,
+  ) {
+    if (outgoing == null && incoming == null) return 6000;
+    if (outgoing != null &&
+        outgoing.hasFadeOut &&
+        outgoing.fadeOutMs >= 1500) {
+      return outgoing.fadeOutMs.clamp(1500, 12000);
+    }
+    if (incoming != null && incoming.leadInMs > 0) {
+      return incoming.leadInMs.clamp(1500, 4000);
+    }
+    return 1500;
+  }
+
+  /// Nearest beat at or before [targetMs] in [gridMs], when one lies within
+  /// [periodMs]; otherwise [targetMs] unchanged.
+  static int snapToBeatAtOrBefore(
+    List<int> gridMs,
+    int targetMs,
+    int periodMs,
+  ) {
+    var best = targetMs;
+    var bestDist = periodMs + 1;
+    for (final beat in gridMs) {
+      if (beat > targetMs) continue;
+      final dist = targetMs - beat;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = beat;
+      }
+    }
+    return bestDist <= periodMs ? best : targetMs;
+  }
+
+  /// Nearest beat at or after [targetMs] in [gridMs], when one lies within
+  /// [periodMs]; otherwise [targetMs] unchanged.
+  static int snapToBeatAtOrAfter(List<int> gridMs, int targetMs, int periodMs) {
+    var best = targetMs;
+    var bestDist = periodMs + 1;
+    for (final beat in gridMs) {
+      if (beat < targetMs) continue;
+      final dist = beat - targetMs;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = beat;
+      }
+    }
+    return bestDist <= periodMs ? best : targetMs;
   }
 
   /// Creates a deterministic transition plan between two songs.
@@ -82,24 +153,28 @@ class TransitionPlanner {
       );
     }
 
-    // Gapless if consecutive album tracks
-    if (_isConsecutiveAlbumTrack(outgoingSong, incomingSong)) {
-      final outDur = Duration(milliseconds: outgoingSong.duration ?? 0);
+    final outDurMs = outgoingSong.duration ?? 0;
+    final inDurMs = incomingSong.duration ?? 0;
+    final outDur = Duration(milliseconds: outDurMs);
+
+    // Gapless when the mode is off, or for consecutive album tracks in any
+    // mode: no overlap, the next song is pre-loaded and swapped in 250 ms
+    // before the end so the position stream still catches the trigger.
+    if (settings.mode == CrossmixMode.off ||
+        isConsecutiveAlbumTrack(outgoingSong, incomingSong)) {
       return TransitionPlan(
         outgoingSong: outgoingSong,
         incomingSong: incomingSong,
         style: TransitionStyle.gapless,
-        outgoingTriggerOffset: outDur,
+        outgoingTriggerOffset: outDur - const Duration(milliseconds: 250),
         incomingStartOffset: Duration.zero,
         overlapDuration: Duration.zero,
       );
     }
 
-    // Direct cut if crossfade is disabled or either song is under 45s
-    final outDurMs = outgoingSong.duration ?? 0;
-    final inDurMs = incomingSong.duration ?? 0;
-    if (!settings.crossfadeEnabled || outDurMs < 45000 || inDurMs < 45000) {
-      final outDur = Duration(milliseconds: outDurMs);
+    // Direct cut if either song is under 45s (safety net; the notifier
+    // already skips crossfading those).
+    if (outDurMs < 45000 || inDurMs < 45000) {
       return TransitionPlan(
         outgoingSong: outgoingSong,
         incomingSong: incomingSong,
@@ -110,26 +185,26 @@ class TransitionPlanner {
       );
     }
 
-    // Overlap length from settings (1s - 12s, default 6s)
-    double targetOverlapSecs = settings.durationSeconds.clamp(1.0, 12.0);
+    // Overlap length: fixed from settings, or automatic from the analysis.
+    final targetOverlapSecs = settings.mode == CrossmixMode.fixed
+        ? settings.durationSeconds.clamp(1.0, 12.0)
+        : autoLengthMs(outgoingAnalysis, incomingAnalysis) / 1000.0;
 
-    // Stage 2: Cue point offsets
+    // Cue point offsets (all crossfade modes trim silence).
     Duration leadInOffset = Duration.zero;
     Duration realMusicEnd = Duration(milliseconds: outDurMs);
 
-    if (settings.smartTransitions) {
-      if (incomingAnalysis != null && incomingAnalysis.leadInMs > 50) {
-        // Skip silent lead-in, capped at 3 seconds
-        final leadInCap = math.min(3000, incomingAnalysis.leadInMs);
-        leadInOffset = Duration(milliseconds: leadInCap);
-      }
-      if (outgoingAnalysis != null && outgoingAnalysis.leadOutMs > 0) {
-        // Fade ends where music ends, capped at losing at most 12s of track
-        final maxUnplayed = 12000;
-        final candidateEnd = outgoingAnalysis.leadOutMs;
-        if (outDurMs - candidateEnd <= maxUnplayed && candidateEnd > 30000) {
-          realMusicEnd = Duration(milliseconds: candidateEnd);
-        }
+    if (incomingAnalysis != null && incomingAnalysis.leadInMs > 50) {
+      // Skip silent lead-in, capped at 3 seconds
+      final leadInCap = math.min(3000, incomingAnalysis.leadInMs);
+      leadInOffset = Duration(milliseconds: leadInCap);
+    }
+    if (outgoingAnalysis != null && outgoingAnalysis.leadOutMs > 0) {
+      // Fade ends where music ends, capped at losing at most 12s of track
+      final maxUnplayed = 12000;
+      final candidateEnd = outgoingAnalysis.leadOutMs;
+      if (outDurMs - candidateEnd <= maxUnplayed && candidateEnd > 30000) {
+        realMusicEnd = Duration(milliseconds: candidateEnd);
       }
     }
 
@@ -139,8 +214,8 @@ class TransitionPlanner {
         Duration(milliseconds: (targetOverlapSecs * 1000).round());
     if (triggerOffset < Duration.zero) triggerOffset = Duration.zero;
 
-    // Stage 2: Respect lyrics line boundaries
-    if (settings.smartTransitions && outgoingLyrics.isNotEmpty) {
+    // Respect lyrics line boundaries
+    if (outgoingLyrics.isNotEmpty) {
       triggerOffset = CueAnalyzer.adjustTriggerForLyrics(
         triggerOffset,
         outgoingLyrics,
@@ -159,7 +234,7 @@ class TransitionPlanner {
       if (triggerOffset < Duration.zero) triggerOffset = Duration.zero;
     }
 
-    // Stage 3: Beat-matched mix
+    // Automix: beat-matched mix (only with analysed tempos).
     TransitionStyle style = TransitionStyle.equalPower;
     double speedAdjustment = 1.0;
     double? filterCutoffHz;
@@ -190,6 +265,30 @@ class TransitionPlanner {
         // Clashing tempos -> filter ride
         style = TransitionStyle.filterRide;
         filterCutoffHz = 350.0;
+      }
+
+      // Quantise the blend to the beat grid (coarse: envelope resolution,
+      // about one bin). The outgoing trigger lands on the beat at or
+      // before it; the incoming starts on the beat at or after its
+      // silent lead-in, so the next song begins on a downbeat.
+      final periodMs = (60000.0 / bpmA).round();
+      if (outgoingAnalysis.beatGridMs.isNotEmpty) {
+        triggerOffset = Duration(
+          milliseconds: snapToBeatAtOrBefore(
+            outgoingAnalysis.beatGridMs,
+            triggerOffset.inMilliseconds,
+            periodMs,
+          ),
+        );
+      }
+      if (incomingAnalysis.beatGridMs.isNotEmpty) {
+        leadInOffset = Duration(
+          milliseconds: snapToBeatAtOrAfter(
+            incomingAnalysis.beatGridMs,
+            leadInOffset.inMilliseconds,
+            periodMs,
+          ),
+        );
       }
     }
 

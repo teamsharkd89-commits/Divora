@@ -191,4 +191,161 @@ class BeatTracker {
       beatTimestampsMs: beatTimestampsMs,
     );
   }
+
+  /// Analyses a per-bin RMS energy envelope (as produced by the kit's
+  /// waveform decode) instead of raw PCM. Same onset-autocorrelation tempo
+  /// estimate and Ellis DP beat grid as [analyzePcm], but on envelope
+  /// frames of [binDurationMs] each — so the BPM is approximate (± a few
+  /// BPM, refined by parabolic interpolation of the autocorrelation peak)
+  /// and the beat times are only as precise as one bin. Good enough to
+  /// decide whether two tempos match and to quantise a transition start to
+  /// the nearest beat; not sample-accurate beat alignment.
+  static BeatTrackingResult analyzeEnvelope(
+    Float32List rms, {
+    required double binDurationMs,
+  }) {
+    const noResult = BeatTrackingResult(
+      bpm: 120.0,
+      confidence: 0.0,
+      beatTimestampsMs: [],
+    );
+    final totalFrames = rms.length;
+    if (totalFrames < 30 || binDurationMs <= 0) return noResult;
+
+    // Step 1: onset flux (positive energy jumps, one value per bin).
+    final onsetEnv = Float32List(totalFrames);
+    double prevEnergy = 0.0;
+    for (var frame = 0; frame < totalFrames; frame++) {
+      final flux = math.max(0.0, rms[frame] - prevEnergy);
+      onsetEnv[frame] = flux;
+      prevEnergy = rms[frame];
+    }
+
+    // Step 2: remove the local average (~100 ms each side).
+    final winSize = math.max(1, (100.0 / binDurationMs).round());
+    final cleanOnset = Float32List(totalFrames);
+    for (var i = 0; i < totalFrames; i++) {
+      final start = math.max(0, i - winSize);
+      final end = math.min(totalFrames, i + winSize + 1);
+      double sum = 0.0;
+      for (var j = start; j < end; j++) {
+        sum += onsetEnv[j];
+      }
+      cleanOnset[i] = math.max(0.0, onsetEnv[i] - sum / (end - start));
+    }
+
+    // Step 3: autocorrelation over 60-200 BPM, with a 120 BPM prior.
+    // 60 BPM -> one beat every 1000 ms; 200 BPM -> every 300 ms.
+    final minLag = math.max(2, (300.0 / binDurationMs).floor());
+    final maxLag = (1000.0 / binDurationMs).ceil();
+    if (maxLag <= minLag) return noResult;
+
+    final corrs = <double>[];
+    double bestCorr = 0.0;
+    var bestLag = (500.0 / binDurationMs).round().clamp(minLag, maxLag);
+    double sumAllCorr = 0.0;
+    var corrCount = 0;
+    for (var lag = minLag; lag <= maxLag; lag++) {
+      double corr = 0.0;
+      var count = 0;
+      for (var i = 0; i < totalFrames - lag; i++) {
+        corr += cleanOnset[i] * cleanOnset[i + lag];
+        count++;
+      }
+      if (count > 0) corr /= count;
+      corrs.add(corr);
+      final bpmAtLag = 60000.0 / (lag * binDurationMs);
+      final prior = math.exp(-math.pow(math.log(bpmAtLag / 120.0), 2) / 0.5);
+      final weightedCorr = corr * prior;
+      sumAllCorr += corr;
+      corrCount++;
+      if (weightedCorr > bestCorr) {
+        bestCorr = weightedCorr;
+        bestLag = lag;
+      }
+    }
+
+    final avgCorr = corrCount > 0 ? sumAllCorr / corrCount : 0.00001;
+    double confidence = 0.0;
+    if (avgCorr > 0) {
+      final ratio = bestCorr / avgCorr;
+      confidence = ((ratio - 1.0) / 3.0).clamp(0.0, 1.0);
+    }
+
+    // Parabolic interpolation around the peak for a sub-bin lag: at ~90 ms
+    // per bin the raw lags sit ~11 BPM apart at 120 BPM, far too coarse.
+    double lagFrac = bestLag.toDouble();
+    final bestIdx = bestLag - minLag;
+    if (bestIdx > 0 && bestIdx < corrs.length - 1) {
+      final cPrev = corrs[bestIdx - 1];
+      final cCurr = corrs[bestIdx];
+      final cNext = corrs[bestIdx + 1];
+      final denom = cPrev - 2 * cCurr + cNext;
+      if (denom.abs() > 1e-12) {
+        final offset = (0.5 * (cPrev - cNext) / denom).clamp(-1.0, 1.0);
+        lagFrac = bestLag + offset;
+      }
+    }
+    final detectedBpm = 60000.0 / (lagFrac * binDurationMs);
+
+    // Step 4: Ellis DP beat grid on the envelope frames.
+    final beatTimestampsMs = <int>[];
+    if (confidence >= 0.35) {
+      final periodFrames = math.max(1, lagFrac.round());
+      final dpScore = Float32List(totalFrames);
+      final backpointer = Int32List(totalFrames);
+
+      for (var i = 0; i < totalFrames; i++) {
+        double maxScore = cleanOnset[i];
+        var bestPrev = -1;
+
+        final minPrev = math.max(0, i - (periodFrames * 1.5).round());
+        final maxPrev = math.max(0, i - (periodFrames * 0.5).round());
+
+        for (var j = minPrev; j <= maxPrev; j++) {
+          final delta = i - j;
+          final penalty = 100.0 * math.pow(math.log(delta / periodFrames), 2);
+          final score = dpScore[j] + cleanOnset[i] - penalty;
+          if (score > maxScore) {
+            maxScore = score;
+            bestPrev = j;
+          }
+        }
+
+        dpScore[i] = maxScore;
+        backpointer[i] = bestPrev;
+      }
+
+      var bestEnd = 0;
+      double maxFinal = -double.infinity;
+      for (
+        var i = math.max(0, totalFrames - periodFrames);
+        i < totalFrames;
+        i++
+      ) {
+        if (dpScore[i] > maxFinal) {
+          maxFinal = dpScore[i];
+          bestEnd = i;
+        }
+      }
+
+      final beatFrames = <int>[];
+      var curr = bestEnd;
+      while (curr > 0) {
+        beatFrames.add(curr);
+        curr = backpointer[curr];
+      }
+      beatFrames.sort();
+
+      for (final f in beatFrames) {
+        beatTimestampsMs.add((f * binDurationMs).round());
+      }
+    }
+
+    return BeatTrackingResult(
+      bpm: detectedBpm,
+      confidence: confidence,
+      beatTimestampsMs: beatTimestampsMs,
+    );
+  }
 }

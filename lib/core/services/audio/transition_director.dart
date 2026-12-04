@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
@@ -68,6 +69,17 @@ class TransitionDirector {
   // The incoming player's rate before a beat-match speed-up.
   double _baseRate = 1.0;
 
+  // DJ filter ride (bassSwap / filterRide): the incoming song's highpass
+  // frequency while the blend runs. The stage is inserted on the idle
+  // player at arm time (silent, so the chain change is inaudible) and
+  // swept open to neutral (10 Hz, transparent) by the end of the blend;
+  // only its frequency ever changes mid-playback, which the kit applies
+  // live with af-command instead of rebuilding the chain. The outgoing
+  // song is never filtered mid-playback: its bass leaves with the volume
+  // fade, so a filter rebuild can never cut the sound.
+  double? _filterRideCutoff;
+  int _lastFilterUpdateUs = 0;
+
   VoidCallback? onSwap;
   VoidCallback? onComplete;
   VoidCallback? onCancel;
@@ -134,6 +146,19 @@ class TransitionDirector {
       await idlePlayer.setVolumeGain(a.settings.volumeGain);
       await idlePlayer.setPitch(a.settings.pitch);
       await idlePlayer.setRate(_baseRate * plan.speedAdjustment);
+      // The transition highpass on the idle player: the ride cutoff for
+      // bassSwap / filterRide, neutral (10 Hz, transparent) otherwise, so
+      // a frequency left over from an interrupted transition can never
+      // leak into the next song. The idle player is still silent, so
+      // inserting the stage here is inaudible.
+      final ride =
+          plan.style == TransitionStyle.bassSwap ||
+          plan.style == TransitionStyle.filterRide;
+      await _setIncomingHighpass(
+        idlePlayer,
+        ride ? (plan.filterCutoffHz ?? 200.0) : 10.0,
+        insertIfMissing: ride,
+      );
       _isArmed = true;
       return true;
     } catch (e) {
@@ -141,6 +166,53 @@ class TransitionDirector {
       cancelArming();
       return false;
     }
+  }
+
+  /// Sets the transition highpass stage on [player] to [frequencyHz]. The
+  /// stage is the last HighpassEffect in the chain (inserted right before
+  /// the limiter when missing); changing only its frequency is a live
+  /// af-command, never a chain rebuild. Best-effort: a missing stage with
+  /// [insertIfMissing] false is a silent no-op.
+  Future<void> _setIncomingHighpass(
+    Player player,
+    double frequencyHz, {
+    bool insertIfMissing = true,
+  }) async {
+    try {
+      await player.updateAudioEffects((fx) {
+        final out = [...fx];
+        final i = out.lastIndexWhere((e) => e is HighpassEffect);
+        if (i >= 0) {
+          out[i] = (out[i] as HighpassEffect).copyWith(
+            frequency: frequencyHz,
+          );
+        } else if (insertIfMissing) {
+          final at = out.indexWhere((e) => e is AlimiterEffect);
+          out.insert(
+            at < 0 ? out.length : at,
+            HighpassEffect(frequency: frequencyHz),
+          );
+        }
+        return out;
+      });
+    } catch (e) {
+      LoggerHelper.write('TransitionDirector: transition highpass failed: $e');
+    }
+  }
+
+  /// Highpass frequency for the incoming song at blend progress [t]:
+  /// exponential sweep from [cutoffHz] down to 10 Hz (transparent).
+  /// filterRide sweeps across the whole blend; bassSwap holds the cutoff
+  /// until the swap point, then opens it, so the bass drops in right
+  /// after the new song takes over.
+  double _filterRideFrequency(double t, double cutoffHz) {
+    final plan = _currentPlan;
+    final p = plan?.style == TransitionStyle.bassSwap
+        ? ((t - 0.5) / 0.5).clamp(0.0, 1.0)
+        : t.clamp(0.0, 1.0);
+    if (p <= 0.0) return cutoffHz;
+    if (p >= 1.0) return 10.0;
+    return 10.0 * math.pow(cutoffHz / 10.0, 1.0 - p);
   }
 
   /// Go / no-go (doc 24 §4 stage 1): the incoming file must really be open
@@ -174,6 +246,13 @@ class TransitionDirector {
     onComplete = onCompleteCallback;
 
     _incoming!.play();
+    // The filter ride runs on the incoming song's highpass.
+    _filterRideCutoff =
+        (plan?.style == TransitionStyle.bassSwap ||
+                plan?.style == TransitionStyle.filterRide)
+            ? (plan?.filterCutoffHz ?? 200.0)
+            : null;
+    _lastFilterUpdateUs = 0;
     if (duration <= Duration.zero) {
       completeHandoverImmediately();
       return;
@@ -190,6 +269,17 @@ class TransitionDirector {
       _gainOutgoing = TransitionPlan.calculateOutgoingGain(t);
       _gainIncoming = TransitionPlan.calculateIncomingGain(t);
       _applyGains();
+
+      // DJ filter ride: sweep the incoming highpass open, throttled to
+      // ~100 ms so the chain is not spammed with commands.
+      if (_filterRideCutoff != null &&
+          elapsedUs - _lastFilterUpdateUs >= 100000) {
+        _lastFilterUpdateUs = elapsedUs;
+        final freq = _filterRideFrequency(t, _filterRideCutoff!);
+        unawaited(
+          _setIncomingHighpass(_incoming!, freq, insertIfMissing: false),
+        );
+      }
 
       if (t >= (plan?.swapProgress ?? 0.5) && !_swappedThisTransition) {
         _swappedThisTransition = true;
@@ -291,6 +381,12 @@ class TransitionDirector {
       out?.stop();
     } catch (_) {}
     _applyGains();
+    // The filter ride ends with the highpass fully open (10 Hz); make sure
+    // it lands there even when the hand-over completed early.
+    _filterRideCutoff = null;
+    unawaited(
+      _setIncomingHighpass(activePlayer, 10.0, insertIfMissing: false),
+    );
     if (plan != null && plan.speedAdjustment != 1.0) {
       _easeRateBack(activePlayer, plan);
     }
@@ -337,6 +433,15 @@ class TransitionDirector {
       idlePlayer.stop();
     } catch (_) {}
     _applyGains();
+
+    // A cancelled ride leaves the incoming highpass where it was: open it
+    // on the player that is active now.
+    if (wasRunning) {
+      _filterRideCutoff = null;
+      unawaited(
+        _setIncomingHighpass(activePlayer, 10.0, insertIfMissing: false),
+      );
+    }
 
     if (wasRunning) onCancel?.call();
   }

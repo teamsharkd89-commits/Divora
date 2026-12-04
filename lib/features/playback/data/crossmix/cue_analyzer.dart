@@ -1,9 +1,11 @@
-import 'dart:isolate';
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
+import 'package:looper_player/features/playback/data/crossmix/beat_tracker.dart';
+import 'package:looper_player/features/playback/data/crossmix/crossmix_analysis_service.dart';
 import 'package:looper_player/features/playback/domain/crossmix_models.dart';
 import 'package:looper_player/features/playback/domain/lyric_models.dart';
 
@@ -16,8 +18,19 @@ class CueAnalyzer {
   /// 10^(-45 / 20) ≈ 0.00562
   static const double silenceThresholdRatio = 0.005623;
 
-  /// Retrieves cached analysis or performs new analysis.
-  static Future<CrossmixAnalysis?> getOrAnalyze(Song song) async {
+  // Background analysis queue (see [ensureAnalyzed]).
+  static final List<Song> _pending = [];
+  static final Set<int> _queuedIds = {};
+  static bool _working = false;
+
+  /// Retrieves cached analysis or performs new analysis. The decode is
+  /// bounded by [timeout] so arming a transition never stalls on a cold
+  /// cache; a timeout returns null and the planner falls back to a plain
+  /// crossfade (the background queue finishes the analysis for next time).
+  static Future<CrossmixAnalysis?> getOrAnalyze(
+    Song song, {
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
     // Unsaved (online) songs share a placeholder id; never key a cache on it.
     if (song.id <= 0 || song.path.isEmpty) return null;
     final cacheKey = '$cachePrefix${song.id}';
@@ -31,15 +44,47 @@ class CueAnalyzer {
       } catch (_) {}
     }
 
-    final fresh = await analyzeSong(song);
+    final fresh = await analyzeSong(song, timeout: timeout);
     if (fresh != null) {
       await LocalJsonStore.write(cacheKey, fresh.toJson());
     }
     return fresh;
   }
 
-  /// Analyzes local file cues (or extracts bounds based on metadata / file data).
-  static Future<CrossmixAnalysis?> analyzeSong(Song song) async {
+  /// Queues [songs] for background analysis, one at a time, on the
+  /// headless analysis player. Songs already analysed are skipped (the
+  /// cache check in [getOrAnalyze] returns at once). Fire-and-forget: the
+  /// caller never waits, and a song that fails is dropped, not retried in
+  /// a loop — the next song start re-queues it.
+  static Future<void> ensureAnalyzed(Iterable<Song> songs) async {
+    for (final song in songs) {
+      if (song.id <= 0) continue;
+      if (_queuedIds.add(song.id)) _pending.add(song);
+    }
+    if (_working) return;
+    _working = true;
+    try {
+      while (_pending.isNotEmpty) {
+        final song = _pending.removeAt(0);
+        _queuedIds.remove(song.id);
+        try {
+          await getOrAnalyze(song);
+        } catch (_) {}
+      }
+    } finally {
+      _working = false;
+    }
+  }
+
+  /// Analyzes local file cues. WAV files are decoded precisely from PCM;
+  /// every other format goes through the on-device envelope analysis
+  /// ([CrossmixAnalysisService]), which decodes the file with mpv. Songs
+  /// with no local file (stream-only) return null: no analysis, so the
+  /// planner uses a plain crossfade. Guessed cues would cut real audio.
+  static Future<CrossmixAnalysis?> analyzeSong(
+    Song song, {
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
     final songDurationMs = song.duration ?? 0;
     if (songDurationMs <= 0) return null;
 
@@ -60,9 +105,10 @@ class CueAnalyzer {
       } catch (_) {}
     }
 
-    // No PCM decoder for this format yet (doc 24 §3): no analysis, so the
-    // planner uses a plain crossfade. Guessed cues would cut real audio.
-    return null;
+    return CrossmixAnalysisService.instance.analyzeSong(
+      song,
+      timeout: timeout,
+    );
   }
 
   /// Parses and analyzes raw 16-bit PCM WAV bytes.
@@ -190,21 +236,29 @@ class CueAnalyzer {
       energyProfile.add(rms);
     }
 
-    // Check if ending fades out
-    bool hasFadeOut = false;
-    if (energyProfile.length >= 4) {
-      final lastIdx = energyProfile.length - 1;
-      final eLast = energyProfile[lastIdx];
-      final ePrev = energyProfile[lastIdx - 1];
-      final ePrev2 = energyProfile[lastIdx - 2];
-      hasFadeOut = (eLast < ePrev && ePrev < ePrev2) || eLast < 0.05;
-    }
+    // Tempo and beat grid from the PCM (previously never computed).
+    final beat = BeatTracker.analyzePcm(
+      samples,
+      sampleRate: sampleRate,
+      channels: channels,
+    );
+    // The planner only needs beats around the mix regions.
+    final beatGridMs = [
+      for (final b in beat.beatTimestampsMs)
+        if (b <= 20000 || b >= totalMs - 20000) b,
+    ];
+
+    final fadeOutMs = CrossmixAnalysis.fadeOutDurationMs(energyProfile);
 
     return CrossmixAnalysis(
       songId: songId,
       leadInMs: leadInMs,
       leadOutMs: leadOutMs,
-      hasFadeOut: hasFadeOut,
+      hasFadeOut: fadeOutMs > 0,
+      fadeOutMs: fadeOutMs,
+      bpm: beat.confidence >= 0.35 ? beat.bpm : null,
+      tempoConfidence: beat.confidence >= 0.35 ? beat.confidence : null,
+      beatGridMs: beatGridMs,
       energyProfile: energyProfile,
       fileSize: fileSize,
       analyzedAt: DateTime.now().millisecondsSinceEpoch,

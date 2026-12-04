@@ -311,10 +311,11 @@ abstract final class AppDefaults {
   // ===========================================================================
   // SECTION 9: CROSSMIX & AUDIO TRANSITIONS DEFAULTS (LocalJsonStore)
   // ===========================================================================
-  static const bool crossfadeEnabled = false;
+  // Fresh installs start on Automático: it works with no analysis data
+  // (6 s overlap) and adapts once songs are analysed. Existing installs
+  // migrate their three old toggles to the matching Fundido mode.
+  static const String crossmixMode = 'auto';
   static const double crossmixDurationSeconds = 6.0;
-  static const bool crossmixSmartTransitions = true;
-  static const bool crossmixBeatMixing = true;
 
   // ===========================================================================
   // SECTION 10: ANIMATED ARTWORK DEFAULTS (LocalJsonStore)

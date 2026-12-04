@@ -31,6 +31,7 @@ import 'account_view.dart';
 import 'package:looper_player/ui/widgets/common/setup_kit.dart';
 import 'package:looper_player/core/services/haptics/app_haptics.dart';
 import 'package:looper_player/features/playback/data/crossmix/crossmix_settings.dart';
+import 'package:looper_player/features/playback/domain/crossmix_models.dart';
 import 'package:looper_player/ui/android/player/expanded/expressive_player_widgets.dart';
 
 class SettingsCategoryScreen extends ConsumerWidget {
@@ -399,11 +400,9 @@ class SettingsCategoryScreen extends ConsumerWidget {
             const EqualizerTile(),
             demo(SettingsDemoKind.fade, const FadePlayPauseStopTile()),
             sub(settings.fadePlayPauseStop, const [FadeDurationSlider()]),
-            demo(SettingsDemoKind.crossfade, const CrossfadeTile()),
-            sub(crossmix.crossfadeEnabled, const [
+            demo(SettingsDemoKind.crossfade, const FadeModePickerTile()),
+            sub(crossmix.mode == CrossmixMode.fixed, const [
               CrossfadeDurationSlider(),
-              SmartTransitionsTile(),
-              BeatMixingTile(),
             ]),
           ],
         ),

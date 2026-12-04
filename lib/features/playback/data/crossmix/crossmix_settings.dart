@@ -30,17 +30,11 @@ class CrossmixSettingsNotifier extends Notifier<CrossmixSettings> {
     await LocalJsonStore.write(_key, state.toJson());
   }
 
-  Future<void> setCrossfadeEnabled(bool enabled) =>
-      update((s) => s.copyWith(crossfadeEnabled: enabled));
+  Future<void> setMode(CrossmixMode mode) =>
+      update((s) => s.copyWith(mode: mode));
 
   Future<void> setDurationSeconds(double seconds) =>
       update((s) => s.copyWith(durationSeconds: seconds));
-
-  Future<void> setSmartTransitions(bool enabled) =>
-      update((s) => s.copyWith(smartTransitions: enabled));
-
-  Future<void> setBeatMixing(bool enabled) =>
-      update((s) => s.copyWith(beatMixing: enabled));
 }
 
 final crossmixSettingsProvider =

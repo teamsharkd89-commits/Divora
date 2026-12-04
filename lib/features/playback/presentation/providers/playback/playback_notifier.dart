@@ -44,6 +44,7 @@ import 'package:looper_player/features/playback/domain/crossmix_models.dart';
 import 'package:looper_player/features/playback/data/crossmix/crossmix_settings.dart';
 import 'package:looper_player/features/playback/data/crossmix/cue_analyzer.dart';
 import 'package:looper_player/features/playback/data/crossmix/transition_planner.dart';
+import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/services/audio/transition_director.dart';
 
 part 'playback_notifier.g.dart';
@@ -727,6 +728,12 @@ class Playback extends _$Playback {
       _manualQueueCount = 0;
     }
 
+    // Automix on: order the songs coming up by tempo (albums in order keep
+    // their order; see reorderUpcomingByBpm).
+    if (ref.read(crossmixSettingsProvider).mode == CrossmixMode.automix) {
+      reorderUpcomingByBpm();
+    }
+
     state = state.copyWith(
       queue: List.from(_playlist),
       queueSourceKey: collectionKey(songs),
@@ -753,10 +760,107 @@ class Playback extends _$Playback {
     });
   }
 
+  /// Automix: orders the songs coming up by tempo, so consecutive songs sit
+  /// close in BPM (octave-equivalent: 60 and 120 BPM mix together), walking
+  /// greedily from the current song's tempo. Only songs already analysed
+  /// (cached BPM, confidence >= 0.35) move; the rest keep their order at
+  /// the end. A queue that is a single album in order is left alone, and
+  /// manual queue songs (add to queue / play next) are never moved. Also
+  /// queues the upcoming songs for background analysis, so the next
+  /// reorder has BPM data for more of them.
+  void reorderUpcomingByBpm() {
+    if (_playlist.isEmpty ||
+        _currentIndex < 0 ||
+        _currentIndex >= _playlist.length) {
+      return;
+    }
+    final start = _currentIndex + 1 + _manualQueueCount;
+    if (start >= _playlist.length) return;
+    final upcoming = _playlist.sublist(start);
+    // A single album in order keeps its order.
+    final albums = {
+      for (final s in upcoming) (s.album ?? '').trim().toLowerCase(),
+    }..remove('');
+    if (albums.length <= 1) return;
+
+    double? cachedBpm(Song s) {
+      if (s.id <= 0) return null;
+      final raw = LocalJsonStore.readSync('${CueAnalyzer.cachePrefix}${s.id}');
+      if (raw is! Map) return null;
+      final bpm = (raw['bpm'] as num?)?.toDouble();
+      final confidence = (raw['tempoConfidence'] as num?)?.toDouble();
+      if (bpm == null || (confidence ?? 0.0) < 0.35) return null;
+      return bpm;
+    }
+
+    final anchor =
+        cachedBpm(_playlist[_currentIndex]) ??
+        upcoming
+            .map(cachedBpm)
+            .firstWhere((b) => b != null, orElse: () => null);
+    if (anchor == null) return;
+
+    final withBpm = <Song>[];
+    final withoutBpm = <Song>[];
+    for (final s in upcoming) {
+      if (cachedBpm(s) != null) {
+        withBpm.add(s);
+      } else {
+        withoutBpm.add(s);
+      }
+    }
+    if (withBpm.length < 2) return;
+
+    final ordered = <Song>[];
+    final remaining = List<Song>.from(withBpm);
+    var current = anchor;
+    while (remaining.isNotEmpty) {
+      var best = remaining.first;
+      var bestDist = _bpmDistance(cachedBpm(best)!, current);
+      for (final s in remaining.skip(1)) {
+        final dist = _bpmDistance(cachedBpm(s)!, current);
+        if (dist < bestDist) {
+          best = s;
+          bestDist = dist;
+        }
+      }
+      ordered.add(best);
+      remaining.remove(best);
+      current = cachedBpm(best)!;
+    }
+    ordered.addAll(withoutBpm);
+
+    var changed = false;
+    for (var i = 0; i < ordered.length; i++) {
+      if (!identical(ordered[i], upcoming[i])) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    _playlist.replaceRange(start, _playlist.length, ordered);
+    state = state.copyWith(queue: List.from(_playlist));
+    unawaited(_saveQueueState());
+    unawaited(
+      CueAnalyzer.ensureAnalyzed(
+        _playlist.sublist(
+          _currentIndex,
+          math.min(_playlist.length, _currentIndex + 4),
+        ),
+      ),
+    );
+  }
+
+  /// Log-ratio distance between two tempos, folded to the octave: 60 and
+  /// 120 BPM are distance 0, 120 and 132 BPM are ~0.14.
+  static double _bpmDistance(double bpm, double anchor) {
+    final log = math.log(bpm / anchor) / math.ln2;
+    return (log - log.roundToDouble()).abs();
+  }
+
   void _checkCrossmixTransition(Duration position) {
     if (!state.isPlaying || state.isScrubbing) return;
     final crossmixSettings = ref.read(crossmixSettingsProvider);
-    if (!crossmixSettings.crossfadeEnabled) return;
 
     final director = ref.read(audioServiceProvider).transitionDirector;
     if (director.isRunning) return;
@@ -765,13 +869,82 @@ class Playback extends _$Playback {
     if (dur <= Duration.zero) return;
     final remaining = dur - position;
 
-    final crossfadeDuration = crossmixSettings.duration;
+    // The next song, shared by the gapless and crossfade paths.
+    final nextIndex = _currentIndex + 1;
+    final hasNext =
+        nextIndex < _playlist.length ||
+        state.repeatMode == RepeatMode.all;
+    if (!hasNext || _playlist.isEmpty) return;
+    final nextSong = nextIndex < _playlist.length
+        ? _playlist[nextIndex]
+        : _playlist.first;
+    final currentSong = state.currentSong;
+    if (currentSong == null) return;
+
+    // Gapless hand-over: Desactivado always, and consecutive album tracks
+    // in every mode. The next song is pre-loaded and swapped in exactly
+    // when the current one ends — no overlap, no gap.
+    final isGaplessPair =
+        crossmixSettings.mode == CrossmixMode.off ||
+        TransitionPlanner.isConsecutiveAlbumTrack(currentSong, nextSong);
+    if (isGaplessPair) {
+      if (remaining <= const Duration(seconds: 10) &&
+          !director.isArmed &&
+          !_isTransitionArming) {
+        unawaited(
+          _armTransition(
+            crossmixSettings,
+            position,
+            nextSong: nextSong,
+            gapless: true,
+          ),
+        );
+      }
+      if (director.isArmed && !director.isRunning) {
+        final plan = director.currentPlan;
+        if (plan?.style == TransitionStyle.gapless) {
+          // Go/no-go close to the end; a still-buffering idle player
+          // falls back to the normal skip instead of a broken swap.
+          if (remaining <= const Duration(milliseconds: 1500) &&
+              !director.checkGoNoGo()) {
+            LoggerHelper.write(
+              'Playback: gapless go/no-go failed, cancelling pre-load.',
+            );
+            director.cancelArming();
+            return;
+          }
+          if (position >=
+              (plan?.outgoingTriggerOffset ?? dur)) {
+            _startCrossmix(director, plan);
+          }
+        }
+      }
+      return;
+    }
+
+    // Crossfade path (Automático / Duración fija / Automix).
+    if (!crossmixSettings.crossfadeEnabled) return;
+
+    // The overlap is computed at plan time for Automático/Automix (up to
+    // 12 s), so arm on the longest window; the plan's trigger decides
+    // when the blend actually starts.
+    final crossfadeDuration =
+        crossmixSettings.mode == CrossmixMode.fixed
+            ? crossmixSettings.duration
+            : const Duration(seconds: 12);
     // Arming window: at [duration - crossfadeLength - 9s]
     final armingThreshold = crossfadeDuration + const Duration(seconds: 9);
 
     if (remaining <= armingThreshold && remaining > crossfadeDuration) {
       if (!director.isArmed && !_isTransitionArming) {
-        unawaited(_armTransition(crossmixSettings, position));
+        unawaited(
+          _armTransition(
+            crossmixSettings,
+            position,
+            nextSong: nextSong,
+            gapless: false,
+          ),
+        );
       }
     }
 
@@ -801,25 +974,30 @@ class Playback extends _$Playback {
 
   Future<void> _armTransition(
     CrossmixSettings settings,
-    Duration position,
-  ) async {
-    final nextIndex = _currentIndex + 1;
-    if (nextIndex >= _playlist.length && state.repeatMode != RepeatMode.all) {
-      return;
-    }
-    final nextSong = nextIndex < _playlist.length
-        ? _playlist[nextIndex]
-        : (_playlist.isNotEmpty ? _playlist.first : null);
-    if (nextSong == null || state.currentSong == null) return;
+    Duration position, {
+    required Song nextSong,
+    required bool gapless,
+  }) async {
+    final currentSong = state.currentSong;
+    if (currentSong == null) return;
 
     final isSleepTimerAtEnd =
         state.isSleepTimerActive &&
         state.sleepTimerSongsRemaining != null &&
         state.sleepTimerSongsRemaining! <= 1;
 
-    if (TransitionPlanner.shouldSkipCrossfade(
+    if (gapless) {
+      if (TransitionPlanner.shouldSkipGapless(
+        currentSong: currentSong,
+        nextSong: nextSong,
+        isRepeatOne: state.repeatMode == RepeatMode.one,
+        isSleepTimerAtEnd: isSleepTimerAtEnd,
+      )) {
+        return;
+      }
+    } else if (TransitionPlanner.shouldSkipCrossfade(
       settings: settings,
-      currentSong: state.currentSong,
+      currentSong: currentSong,
       nextSong: nextSong,
       isRepeatOne: state.repeatMode == RepeatMode.one,
       isSleepTimerAtEnd: isSleepTimerAtEnd,
@@ -831,22 +1009,14 @@ class Playback extends _$Playback {
     final generation = _loadGeneration;
 
     try {
-      CrossmixAnalysis? outAnalysis;
-      CrossmixAnalysis? inAnalysis;
-      if (settings.smartTransitions) {
-        outAnalysis = await CueAnalyzer.getOrAnalyze(state.currentSong!);
-        inAnalysis = await CueAnalyzer.getOrAnalyze(nextSong);
-      }
-
-      final lyrics = ref.read(lyricsProvider).parsedLines;
-      final plan = TransitionPlanner.planTransition(
-        outgoingSong: state.currentSong!,
-        incomingSong: nextSong,
-        settings: settings,
-        outgoingAnalysis: outAnalysis,
-        incomingAnalysis: inAnalysis,
-        outgoingLyrics: lyrics,
-      );
+      // Gapless needs no analysis: just the plan and the pre-load.
+      final plan = gapless
+          ? TransitionPlanner.planTransition(
+              outgoingSong: currentSong,
+              incomingSong: nextSong,
+              settings: settings,
+            )
+          : await _planCrossfade(settings, currentSong, nextSong);
 
       final director = ref.read(audioServiceProvider).transitionDirector;
       await director.arm(
@@ -899,6 +1069,37 @@ class Playback extends _$Playback {
     } finally {
       _isTransitionArming = false;
     }
+  }
+
+  /// Builds the crossfade plan for [currentSong] -> [nextSong], with the
+  /// cue/BPM analysis for both songs. The analysis is cached after the
+  /// first background pass; the short timeout here only bounds a cold
+  /// cache so arming never stalls the transition (a miss plans a plain
+  /// crossfade, and the background queue finishes the analysis for the
+  /// next time).
+  Future<TransitionPlan> _planCrossfade(
+    CrossmixSettings settings,
+    Song currentSong,
+    Song nextSong,
+  ) async {
+    const analysisTimeout = Duration(seconds: 8);
+    final outAnalysis = await CueAnalyzer.getOrAnalyze(
+      currentSong,
+      timeout: analysisTimeout,
+    );
+    final inAnalysis = await CueAnalyzer.getOrAnalyze(
+      nextSong,
+      timeout: analysisTimeout,
+    );
+    final lyrics = ref.read(lyricsProvider).parsedLines;
+    return TransitionPlanner.planTransition(
+      outgoingSong: currentSong,
+      incomingSong: nextSong,
+      settings: settings,
+      outgoingAnalysis: outAnalysis,
+      incomingAnalysis: inAnalysis,
+      outgoingLyrics: lyrics,
+    );
   }
 
   void _startCrossmix(TransitionDirector director, TransitionPlan? plan) {
@@ -984,6 +1185,17 @@ class Playback extends _$Playback {
     final director = ref.read(audioServiceProvider).transitionDirector;
     if (director.isRunning) {
       director.completeHandoverImmediately();
+      return;
+    }
+    // The next song was pre-loaded for a gapless hand-over and the outgoing
+    // song just ended: swap instantly instead of loading it a second time.
+    // The plan's outgoing song must still be the one playing, so a stale
+    // pre-load from a previous queue never hijacks the track change.
+    if (director.isArmed &&
+        director.currentPlan?.style == TransitionStyle.gapless &&
+        director.currentPlan?.outgoingSong.path ==
+            state.currentSong?.path) {
+      _startCrossmix(director, director.currentPlan);
       return;
     }
     _isTransitioning = true;
@@ -1129,6 +1341,24 @@ class Playback extends _$Playback {
         }
       }
     }
+
+    // Warm the crossmix analysis cache for this song and the next ones, so
+    // Automático / Automix have real cue and BPM data when the song ends.
+    unawaited(_enqueueCrossmixAnalysis());
+  }
+
+  /// Queues the current song and the next two for background crossmix
+  /// analysis (cached analyses return at once; only a cache miss decodes
+  /// the file on the headless player).
+  void _enqueueCrossmixAnalysis() {
+    if (_playlist.isEmpty ||
+        _currentIndex < 0 ||
+        _currentIndex >= _playlist.length) {
+      return;
+    }
+    final end = math.min(_playlist.length, _currentIndex + 3);
+    final songs = _playlist.sublist(_currentIndex, end);
+    unawaited(CueAnalyzer.ensureAnalyzed(songs));
   }
 
   Future<void> _playDirect(
@@ -1808,6 +2038,9 @@ class Playback extends _$Playback {
         director.handleUserSkip(executeSkip: _executeSkipNext);
         return;
       }
+      // A gapless pre-load is armed for the next song: drop it, the manual
+      // skip loads fresh.
+      if (director.isArmed) director.cancelArming();
     }
 
     await _executeSkipNext();

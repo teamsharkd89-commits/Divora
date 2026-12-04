@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:looper_player/core/theme/app_fonts.dart';
 import 'package:looper_player/features/playback/data/crossmix/crossmix_settings.dart';
+import 'package:looper_player/features/playback/domain/crossmix_models.dart';
+import 'package:looper_player/features/playback/presentation/providers/playback/playback_notifier.dart';
 import 'package:looper_player/features/settings/presentation/providers/settings_notifier.dart';
 import 'package:looper_player/l10n/app_localizations.dart';
 import '../settings_widgets.dart';
@@ -54,25 +56,97 @@ class FadeDurationSlider extends ConsumerWidget {
   }
 }
 
-class CrossfadeTile extends ConsumerWidget {
-  const CrossfadeTile({super.key});
+class FadeModePickerTile extends ConsumerWidget {
+  const FadeModePickerTile({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsProvider);
     final crossmix = ref.watch(crossmixSettingsProvider);
     final l10n = AppLocalizations.of(context)!;
-    return SwitchListTile(
-      secondary: const Icon(LucideIcons.gitCompare),
-      title: Text(l10n.audioCrossfade, style: _tileTitleStyle()),
-      subtitle: settingsDesc(
-        context,
-        Text(l10n.audioCrossfadeDesc, style: _tileSubtitleStyle()),
-      ),
-      value: crossmix.crossfadeEnabled,
-      onChanged: (value) {
-        ref.read(crossmixSettingsProvider.notifier).setCrossfadeEnabled(value);
-      },
+    final accent = Theme.of(context).colorScheme.primary;
+
+    Future<void> pick(CrossmixMode mode) async {
+      await ref.read(crossmixSettingsProvider.notifier).setMode(mode);
+      if (mode == CrossmixMode.automix) {
+        ref.read(playbackProvider.notifier).reorderUpcomingByBpm();
+      }
+    }
+
+    Widget option({
+      required CrossmixMode mode,
+      required IconData icon,
+      required String title,
+      required String desc,
+    }) {
+      final selected = crossmix.mode == mode;
+      return InkWell(
+        onTap: () => pick(mode),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                icon,
+                color: selected ? accent : Colors.white54,
+                size: 20,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: _tileTitleStyle()),
+                    Text(desc, style: _tileSubtitleStyle()),
+                  ],
+                ),
+              ),
+              Radio<CrossmixMode>(
+                value: mode,
+                groupValue: crossmix.mode,
+                activeColor: accent,
+                onChanged: (value) {
+                  if (value != null) pick(value);
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ListTile(
+          leading: const Icon(LucideIcons.gitCompare),
+          title: Text(l10n.fadeMode, style: _tileTitleStyle()),
+        ),
+        option(
+          mode: CrossmixMode.off,
+          icon: LucideIcons.power,
+          title: l10n.fadeModeOff,
+          desc: l10n.fadeModeOffDesc,
+        ),
+        option(
+          mode: CrossmixMode.auto,
+          icon: LucideIcons.sparkles,
+          title: l10n.fadeModeAuto,
+          desc: l10n.fadeModeAutoDesc,
+        ),
+        option(
+          mode: CrossmixMode.fixed,
+          icon: LucideIcons.sliders,
+          title: l10n.fadeModeFixed,
+          desc: l10n.fadeModeFixedDesc,
+        ),
+        option(
+          mode: CrossmixMode.automix,
+          icon: LucideIcons.disc,
+          title: l10n.fadeModeAutomix,
+          desc: l10n.fadeModeAutomixDesc,
+        ),
+      ],
     );
   }
 }
@@ -95,52 +169,6 @@ class CrossfadeDurationSlider extends ConsumerWidget {
       suffix: 's',
       onChanged: (value) {
         ref.read(crossmixSettingsProvider.notifier).setDurationSeconds(value);
-      },
-    );
-  }
-}
-
-class SmartTransitionsTile extends ConsumerWidget {
-  const SmartTransitionsTile({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsProvider);
-    final crossmix = ref.watch(crossmixSettingsProvider);
-    final l10n = AppLocalizations.of(context)!;
-    return SwitchListTile(
-      secondary: const Icon(LucideIcons.sparkles),
-      title: Text(l10n.smartTransitions, style: _tileTitleStyle()),
-      subtitle: settingsDesc(
-        context,
-        Text(l10n.smartTransitionsDesc, style: _tileSubtitleStyle()),
-      ),
-      value: crossmix.smartTransitions,
-      onChanged: (value) {
-        ref.read(crossmixSettingsProvider.notifier).setSmartTransitions(value);
-      },
-    );
-  }
-}
-
-class BeatMixingTile extends ConsumerWidget {
-  const BeatMixingTile({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final settings = ref.watch(settingsProvider);
-    final crossmix = ref.watch(crossmixSettingsProvider);
-    final l10n = AppLocalizations.of(context)!;
-    return SwitchListTile(
-      secondary: const Icon(LucideIcons.disc),
-      title: Text(l10n.beatMixing, style: _tileTitleStyle()),
-      subtitle: settingsDesc(
-        context,
-        Text(l10n.beatMixingDesc, style: _tileSubtitleStyle()),
-      ),
-      value: crossmix.beatMixing,
-      onChanged: (value) {
-        ref.read(crossmixSettingsProvider.notifier).setBeatMixing(value);
       },
     );
   }
