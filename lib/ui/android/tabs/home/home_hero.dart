@@ -781,7 +781,7 @@ class _HeaderRow extends ConsumerWidget {
               shape: BoxShape.circle,
             ),
             alignment: Alignment.center,
-            child: Semantics(label: 'Looper', child: HomeIcons.logo()),
+            child: Semantics(label: 'Divora', child: HomeIcons.logo()),
           )
         else
           const SizedBox(

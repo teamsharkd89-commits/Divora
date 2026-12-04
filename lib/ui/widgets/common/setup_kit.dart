@@ -40,7 +40,7 @@ TextStyle setupBody({
   color: color,
 );
 
-/// Dark backdrop with three dim Looper-logo outlines; a soft grey light
+/// Dark backdrop with three dim Divora-logo outlines; a soft grey light
 /// travels along each one.
 class SetupBackground extends StatefulWidget {
   const SetupBackground({super.key, required this.child});
