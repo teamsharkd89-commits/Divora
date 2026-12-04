@@ -316,20 +316,12 @@ class AppIconTile extends StatefulWidget implements SettingsStandaloneCard {
 class _AppIconTileState extends State<AppIconTile> {
   static const _channel = MethodChannel('com.looper.music/launcher_icon');
   // Ids match LauncherIcons.kt; previews in assets/icons/launcher/<id>.png.
-  // One row per style (play, peek, headphones), each white, dark, lime,
-  // red as in the design. Rows scroll sideways: add a style's new icons to
-  // the end of its row.
+  // The Divora mark (chevron + D) in four colors: white, dark, lime, red.
+  // Rows scroll sideways: add a style's new icons to the end of its row.
   static const _rows = [
     ['light_play', 'dark_play', 'lime_play', 'red_play'],
-    ['white_peek', 'dark_peek', 'lime_peek', 'red_peek'],
-    [
-      'white_headphones',
-      'dark_headphones',
-      'lime_headphones',
-      'red_headphones',
-    ],
   ];
-  // 'default' (the original icon) stays switchable in the manifest, but is
+  // 'default' (the launcher icon) stays switchable in the manifest, but is
   // no longer offered.
   String _current = 'default';
   bool _open = false;
@@ -350,7 +342,6 @@ class _AppIconTileState extends State<AppIconTile> {
       'red' => l10n.appIconRed,
       _ => l10n.appIconDark,
     };
-    if (id.endsWith('headphones')) return l10n.appIconHeadphones(color);
     if (id.endsWith('play')) return l10n.appIconPlay(color);
     return color;
   }
