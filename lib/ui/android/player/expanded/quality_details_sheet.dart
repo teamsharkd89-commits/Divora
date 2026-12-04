@@ -19,6 +19,7 @@ import 'package:looper_player/features/playback/data/device_audio_info.dart';
 import 'package:looper_player/features/playback/data/quality_check_service.dart';
 import 'package:metadata_god/metadata_god.dart' show QualityReport;
 import 'package:looper_player/features/playback/data/crossmix/crossmix_settings.dart';
+import 'package:looper_player/features/playback/domain/crossmix_models.dart';
 import 'package:looper_player/core/services/audio/bit_perfect_manager.dart';
 import 'package:looper_player/core/services/audio/audio_service.dart';
 import 'package:looper_player/features/playback/presentation/providers/equalizer/equalizer_notifier.dart';
@@ -233,9 +234,7 @@ class _QualityDetailsSheetState extends ConsumerState<_QualityDetailsSheet> {
     await eq.setReplayGainMode(0);
     await _player.setRate(1.0);
     await _player.setPitch(1.0);
-    await ref
-        .read(crossmixSettingsProvider.notifier)
-        .setCrossfadeEnabled(false);
+    await ref.read(crossmixSettingsProvider.notifier).setMode(CrossmixMode.off);
     if (mounted) setState(() => _hasBlockerBackup = true);
   }
 
@@ -262,9 +261,13 @@ class _QualityDetailsSheetState extends ConsumerState<_QualityDetailsSheet> {
       await _player.setPitch((backup['pitch'] as num).toDouble());
     }
     if (backup.containsKey('crossfade')) {
-      await ref
-          .read(crossmixSettingsProvider.notifier)
-          .setCrossfadeEnabled(backup['crossfade'] as bool);
+      // Backups from before v3.2.18 stored a bool; newer ones store the
+      // mode name, so the exact mode (Automix included) comes back.
+      final crossfadeValue = backup['crossfade'];
+      final mode = crossfadeValue is String
+          ? CrossmixMode.fromName(crossfadeValue)
+          : (crossfadeValue == true ? CrossmixMode.auto : CrossmixMode.off);
+      await ref.read(crossmixSettingsProvider.notifier).setMode(mode);
     }
     await BitPerfectManager.clearBlockersBackup();
     if (mounted) setState(() => _hasBlockerBackup = false);
@@ -283,8 +286,8 @@ class _QualityDetailsSheetState extends ConsumerState<_QualityDetailsSheet> {
       settingsProvider.select((s) => s.exclusiveHardwareMode),
     );
     final EqualizerState eqState = ref.watch(equalizerProvider);
-    final bool crossfadeActive = ref.watch(
-      crossmixSettingsProvider.select((s) => s.crossfadeEnabled),
+    final CrossmixMode fadeMode = ref.watch(
+      crossmixSettingsProvider.select((s) => s.mode),
     );
 
     final PlayerState ps = _player.state;
@@ -315,7 +318,7 @@ class _QualityDetailsSheetState extends ConsumerState<_QualityDetailsSheet> {
       eqState: eqState,
       playbackRate: ps.settings.rate,
       playbackPitch: ps.settings.pitch,
-      crossfadeActive: crossfadeActive,
+      fadeMode: fadeMode,
       onlineLoudnessGain: onlineGain,
     );
     final bool isBitPerfect = BitPerfectManager.isBitPerfect(
@@ -432,7 +435,7 @@ class _QualityDetailsSheetState extends ConsumerState<_QualityDetailsSheet> {
             (l10n.qualityOnlineLoudness, '${onlineGain.toStringAsFixed(1)} dB'),
           (l10n.qualitySpeed, '${ps.settings.rate.toStringAsFixed(2)}×'),
           (l10n.qualityPitch, '${ps.settings.pitch.toStringAsFixed(2)}×'),
-          (l10n.qualityCrossfade, crossfadeActive ? l10n.on : l10n.off),
+          (l10n.qualityCrossfade, fadeMode != CrossmixMode.off ? l10n.on : l10n.off),
           (
             l10n.qualityGapless,
             ps.settings.gapless == Gapless.no ? l10n.off : l10n.on,

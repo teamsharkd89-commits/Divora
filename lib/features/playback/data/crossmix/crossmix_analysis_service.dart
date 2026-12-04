@@ -128,6 +128,7 @@ class CrossmixAnalysisService {
       await player.open(Media(path), play: false);
       if (generation != _generation) return null;
       final wave = await waveDone.future.timeout(timeout);
+      if (wave == null) return null;
       if (generation != _generation) return null;
       // The loudness scan usually lands with the envelope; give it a short
       // grace period, then continue with the envelope alone.

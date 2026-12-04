@@ -1344,7 +1344,7 @@ class Playback extends _$Playback {
 
     // Warm the crossmix analysis cache for this song and the next ones, so
     // Automático / Automix have real cue and BPM data when the song ends.
-    unawaited(_enqueueCrossmixAnalysis());
+    _enqueueCrossmixAnalysis();
   }
 
   /// Queues the current song and the next two for background crossmix

@@ -1,4 +1,5 @@
 import 'package:looper_player/core/services/storage/local_json_store.dart';
+import 'package:looper_player/features/playback/domain/crossmix_models.dart';
 import 'package:looper_player/features/playback/presentation/providers/equalizer/equalizer_state.dart';
 
 class AudioBlocker {
@@ -32,7 +33,7 @@ abstract final class BitPerfectManager {
     required EqualizerState eqState,
     required double playbackRate,
     required double playbackPitch,
-    required bool crossfadeActive,
+    required CrossmixMode fadeMode,
     required double onlineLoudnessGain,
   }) {
     final blockers = <AudioBlocker>[];
@@ -202,12 +203,12 @@ abstract final class BitPerfectManager {
       );
     }
 
-    if (crossfadeActive) {
+    if (fadeMode != CrossmixMode.off) {
       blockers.add(
-        const AudioBlocker(
+        AudioBlocker(
           key: 'crossfade',
           name: 'Crossmix / Crossfade Transition',
-          value: true,
+          value: fadeMode.name,
         ),
       );
     }
