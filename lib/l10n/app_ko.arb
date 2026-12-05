@@ -2258,6 +2258,23 @@
   "artworkEmbedded": "파일에 포함됨",
   "artworkFolderImage": "폴더 이미지",
   "artworkMotion": "모션",
+  "artworkMotionSpotify": "Spotify",
+  "artworkMotionApple": "Apple Music",
+  "artworkMotionYoutube": "YouTube video",
+  "artworkMotionTidal": "Tidal",
+  "spotifyOutcomeNoCanvas": "Spotify: no canvas",
+  "spotifyOutcomeNoMatch": "Spotify: track not found",
+  "spotifyOutcomeNoToken": "Spotify: couldn't connect — check the cookie",
+  "spotifyOutcomeFailed": "Spotify: connection error",
+  "spotifyOutcomeFailedStatus": "Spotify: error ({status})",
+  "@spotifyOutcomeFailedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "spotifyLastTestLabel": "Last test",
   "artworkMotionOff": "끔",
   "artworkNotAvailable": "사용 불가",
   "m3StyledIcons": "스타일 컨트롤 아이콘",

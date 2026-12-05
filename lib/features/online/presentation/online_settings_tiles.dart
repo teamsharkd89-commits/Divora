@@ -980,6 +980,18 @@ class _SpotifyCanvasCookieTileState
   bool _testing = false;
   SpotifyTestReport? _testResult;
   Timer? _saveTimer;
+  // The last saved test, loaded on entry: the fresh result lives only in
+  // this state and used to vanish when the screen was left.
+  ({SpotifyTestResult result, int withCanvas, int total,
+    bool clientTokenMinted, bool bundleComplete, bool timedOut})? _lastTest;
+
+  @override
+  void initState() {
+    super.initState();
+    SpotifyCanvasAuth.lastTest().then((v) {
+      if (mounted && v != null) setState(() => _lastTest = v);
+    });
+  }
 
   @override
   void dispose() {
@@ -1030,6 +1042,14 @@ class _SpotifyCanvasCookieTileState
                     setState(() {
                       _testing = false;
                       _testResult = result;
+                      _lastTest = (
+                        result: result.result,
+                        withCanvas: result.withCanvas,
+                        total: result.tracks.length,
+                        clientTokenMinted: result.clientTokenMinted,
+                        bundleComplete: result.bundleComplete,
+                        timedOut: result.timedOut,
+                      );
                     });
                   },
             child: Text(l10n.spotifyCanvasCookieTest),
@@ -1119,7 +1139,7 @@ class _SpotifyCanvasCookieTileState
             },
           ),
         ),
-        if (_testing || _testResult != null)
+        if (_testing || _testResult != null || _lastTest != null)
           Padding(
             padding: const EdgeInsets.fromLTRB(72, 0, 16, 8),
             child: _testing
@@ -1132,19 +1152,34 @@ class _SpotifyCanvasCookieTileState
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _testMessage(l10n, _testResult!.result),
+                        _testResult != null
+                            ? _testMessage(l10n, _testResult!.result)
+                            : '${l10n.spotifyLastTestLabel}: '
+                                '${_testMessage(l10n, _lastTest!.result)}',
                         style: AppFonts.settingsStyle(
                           color:
-                              _testResult!.result == SpotifyTestResult.ok
+                              (_testResult?.result ?? _lastTest!.result) ==
+                                      SpotifyTestResult.ok
                                   ? Colors.green
                                   : Colors.white54,
                           fontSize: 12,
                         ),
                       ),
-                      if (_testResult!.tracks.isNotEmpty) ...[
+                      if (_testResult != null &&
+                          _testResult!.tracks.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         Text(
                           _testDetails(l10n, _testResult!),
+                          style: AppFonts.settingsStyle(
+                            color: Colors.white54,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ] else if (_testResult == null &&
+                          _lastTest != null) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          _lastTestDetails(l10n),
                           style: AppFonts.settingsStyle(
                             color: Colors.white54,
                             fontSize: 12,
@@ -1173,6 +1208,19 @@ class _SpotifyCanvasCookieTileState
       '${report.bundleComplete ? l10n.spotifyTestBundleLive : l10n.spotifyTestBundleFallback}',
     );
     if (report.timedOut) lines.add(l10n.spotifyTestTimedOut);
+    return lines.join('\n');
+  }
+
+  /// One-line summary of the saved last test (no per-track lines: only
+  /// the fresh run keeps them).
+  String _lastTestDetails(AppLocalizations l10n) {
+    final t = _lastTest!;
+    final lines = <String>[
+      l10n.spotifyTestSummary(t.withCanvas, t.total),
+      '${t.clientTokenMinted ? l10n.spotifyTestClientTokenYes : l10n.spotifyTestClientTokenNo} · '
+      '${t.bundleComplete ? l10n.spotifyTestBundleLive : l10n.spotifyTestBundleFallback}',
+    ];
+    if (t.timedOut) lines.add(l10n.spotifyTestTimedOut);
     return lines.join('\n');
   }
 

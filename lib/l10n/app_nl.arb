@@ -2254,6 +2254,23 @@
   "artworkEmbedded": "Ingesloten in bestand",
   "artworkFolderImage": "Mapafbeelding",
   "artworkMotion": "Beweging",
+  "artworkMotionSpotify": "Spotify",
+  "artworkMotionApple": "Apple Music",
+  "artworkMotionYoutube": "YouTube video",
+  "artworkMotionTidal": "Tidal",
+  "spotifyOutcomeNoCanvas": "Spotify: no canvas",
+  "spotifyOutcomeNoMatch": "Spotify: track not found",
+  "spotifyOutcomeNoToken": "Spotify: couldn't connect — check the cookie",
+  "spotifyOutcomeFailed": "Spotify: connection error",
+  "spotifyOutcomeFailedStatus": "Spotify: error ({status})",
+  "@spotifyOutcomeFailedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "spotifyLastTestLabel": "Last test",
   "artworkMotionOff": "Uit",
   "artworkNotAvailable": "Niet beschikbaar",
   "m3StyledIcons": "Gestileerde bedieningspictogrammen",

@@ -2258,6 +2258,23 @@
   "artworkEmbedded": "Incrustada en el archivo",
   "artworkFolderImage": "Imagen de carpeta",
   "artworkMotion": "Movimiento",
+  "artworkMotionSpotify": "Spotify",
+  "artworkMotionApple": "Apple Music",
+  "artworkMotionYoutube": "YouTube video",
+  "artworkMotionTidal": "Tidal",
+  "spotifyOutcomeNoCanvas": "Spotify: sin canvas",
+  "spotifyOutcomeNoMatch": "Spotify: canción no encontrada",
+  "spotifyOutcomeNoToken": "Spotify: sin conexión — revisa la cookie",
+  "spotifyOutcomeFailed": "Spotify: error de conexión",
+  "spotifyOutcomeFailedStatus": "Spotify: error ({status})",
+  "@spotifyOutcomeFailedStatus": {
+    "placeholders": {
+      "status": {
+        "type": "String"
+      }
+    }
+  },
+  "spotifyLastTestLabel": "Última prueba",
   "artworkMotionOff": "Desactivado",
   "artworkNotAvailable": "No disponible",
   "m3StyledIcons": "Iconos de control estilizados",

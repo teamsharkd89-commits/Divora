@@ -506,8 +506,10 @@ abstract final class SpotifyCanvasAuth {
       _clientToken = null;
       _clientTokenExpiresMs = 0;
       // A new cookie means a new session: misses recorded under the old
-      // one may be stale, so blocked songs are retried at once.
+      // one may be stale, so blocked songs are retried at once. The last
+      // test was run under the old session too.
       await SpotifyCanvasArtwork.clearMisses();
+      await clearLastTest();
     }
     if (v.isEmpty) {
       await LocalJsonStore.delete(_cookieKey);
@@ -523,6 +525,7 @@ abstract final class SpotifyCanvasAuth {
     _clientToken = null;
     _clientTokenExpiresMs = 0;
     await LocalJsonStore.delete(_cookieKey);
+    await clearLastTest();
   }
 
   static Future<String?> getToken({bool forceRefresh = false}) async {
@@ -753,6 +756,67 @@ abstract final class SpotifyCanvasAuth {
     _clientTokenExpiresMs = 0;
   }
 
+  /// The last connection-test summary, saved so Settings can show it
+  /// after leaving the screen: the result otherwise lives only in tile
+  /// state, and "it said it works" could never be checked afterwards.
+  static const _lastTestKey = 'spotify_canvas_last_test_v1';
+
+  static Future<void> _saveLastTest(
+    SpotifyTestReport report,
+    int withCanvas,
+    int total,
+  ) async {
+    try {
+      await LocalJsonStore.write(_lastTestKey, {
+        'result': report.result.name,
+        'withCanvas': withCanvas,
+        'total': total,
+        'clientTokenMinted': report.clientTokenMinted,
+        'bundleComplete': report.bundleComplete,
+        'timedOut': report.timedOut,
+        'at': DateTime.now().millisecondsSinceEpoch,
+      });
+    } catch (_) {}
+  }
+
+  /// The saved last test, or null when no test has ever run on this phone.
+  static Future<
+    ({
+      SpotifyTestResult result,
+      int withCanvas,
+      int total,
+      bool clientTokenMinted,
+      bool bundleComplete,
+      bool timedOut,
+    })?
+  >
+  lastTest() async {
+    try {
+      final raw = await LocalJsonStore.read(_lastTestKey);
+      if (raw is! Map) return null;
+      final result = SpotifyTestResult.values.firstWhere(
+        (r) => r.name == raw['result'],
+        orElse: () => SpotifyTestResult.networkError,
+      );
+      return (
+        result: result,
+        withCanvas: (raw['withCanvas'] as num?)?.toInt() ?? 0,
+        total: (raw['total'] as num?)?.toInt() ?? 0,
+        clientTokenMinted: raw['clientTokenMinted'] == true,
+        bundleComplete: raw['bundleComplete'] == true,
+        timedOut: raw['timedOut'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> clearLastTest() async {
+    try {
+      await LocalJsonStore.delete(_lastTestKey);
+    } catch (_) {}
+  }
+
   static Future<SpotifyTestReport> testConnection() async {
     const empty = SpotifyTestReport(
       result: SpotifyTestResult.networkError,
@@ -768,27 +832,36 @@ abstract final class SpotifyCanvasAuth {
       bundleComplete: false,
       timedOut: false,
     );
+    Future<SpotifyTestReport> saveAndReturn(SpotifyTestReport r) async {
+      await _saveLastTest(r, r.withCanvas, r.tracks.length);
+      return r;
+    }
+
     final cookie = await getCookie();
     if (cookie == null || cookie.isEmpty) {
-      return fail(SpotifyTestResult.noCookie);
+      return saveAndReturn(fail(SpotifyTestResult.noCookie));
     }
     try {
       final token = await getToken(forceRefresh: true);
       if (token == null) {
-        if (_lastMintRejected) return fail(SpotifyTestResult.rejected);
-        if (_lastMintTimedOut) return fail(SpotifyTestResult.timeout);
-        return fail(SpotifyTestResult.networkError);
+        if (_lastMintRejected) {
+          return saveAndReturn(fail(SpotifyTestResult.rejected));
+        }
+        if (_lastMintTimedOut) {
+          return saveAndReturn(fail(SpotifyTestResult.timeout));
+        }
+        return saveAndReturn(fail(SpotifyTestResult.networkError));
       }
       // A token alone proves nothing about search or canvas — that is why
       // the test used to pass while playback showed no canvas. A minted
       // token also clears misses recorded while the lookup was broken, so
       // blocked songs are retried at once instead of waiting out the TTL.
       await SpotifyCanvasArtwork.clearMisses();
-      return SpotifyCanvasArtwork.probeSystem();
+      return saveAndReturn(await SpotifyCanvasArtwork.probeSystem());
     } on TimeoutException {
-      return fail(SpotifyTestResult.timeout);
+      return saveAndReturn(fail(SpotifyTestResult.timeout));
     } catch (_) {
-      return empty;
+      return saveAndReturn(empty);
     }
   }
 }
@@ -805,10 +878,76 @@ class SpotifyCanvasArtwork {
 
   /// Drops every recorded Spotify miss, so songs blocked by earlier
   /// failures are retried at once. Called when the cookie changes and
-  /// when the connection test mints a token.
+  /// when the connection test mints a token. The last-outcome records
+  /// go with them: a reason recorded under a broken chain must not
+  /// outlive the retry it was recorded for.
   static Future<void> clearMisses() async {
     try {
       await LocalJsonStore.delete(_missesKey);
+    } catch (_) {}
+    await clearOutcomes();
+  }
+
+  /// Last Spotify lookup outcome per track, so the song sheet can say
+  /// WHY a song shows another source instead of Spotify. Values:
+  /// 'ok' (a canvas was found), 'noCanvas' (Spotify cleanly answered
+  /// that this track has no canvas), 'noMatch' (the track was not found
+  /// on Spotify), 'noToken' (no token could be minted), 'failed' (the
+  /// lookup or canvas call itself failed). Stored with the HTTP status
+  /// when one came back; entries older than the miss TTL are ignored.
+  static const _outcomesKey = 'spotify_canvas_last_outcome_v1';
+  static const _outcomeTtl = Duration(days: 2);
+
+  static Future<Map<String, dynamic>?> lastOutcomeFor(String key) async {
+    try {
+      final raw = await LocalJsonStore.read(_outcomesKey);
+      if (raw is! Map) return null;
+      final entry = raw[key];
+      if (entry is! Map) return null;
+      final at = (entry['at'] as num?)?.toInt() ?? 0;
+      if (DateTime.now().millisecondsSinceEpoch - at >
+          _outcomeTtl.inMilliseconds) {
+        return null;
+      }
+      return Map<String, dynamic>.from(entry);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> _recordOutcome(
+    String key,
+    String outcome, [
+    int? status,
+  ]) async {
+    try {
+      final raw = await LocalJsonStore.read(_outcomesKey);
+      final map = raw is Map
+          ? Map<String, dynamic>.from(raw)
+          : <String, dynamic>{};
+      final now = DateTime.now().millisecondsSinceEpoch;
+      map.removeWhere((_, v) {
+        final at = (v is Map ? (v['at'] as num?)?.toInt() : null) ?? 0;
+        return now - at > _outcomeTtl.inMilliseconds;
+      });
+      map[key] = {
+        'outcome': outcome,
+        if (status != null) 'status': status,
+        'at': now,
+      };
+      if (map.length > 500) {
+        final keys = map.keys.toList();
+        for (final k in keys.take(map.length - 500)) {
+          map.remove(k);
+        }
+      }
+      await LocalJsonStore.write(_outcomesKey, map);
+    } catch (_) {}
+  }
+
+  static Future<void> clearOutcomes() async {
+    try {
+      await LocalJsonStore.delete(_outcomesKey);
     } catch (_) {}
   }
 
@@ -1016,55 +1155,81 @@ class SpotifyCanvasArtwork {
     if (artist.trim().isEmpty || title.trim().isEmpty) return null;
     if (useMissCache && await _isKnownMiss(key)) return null;
     final token = await SpotifyCanvasAuth.getToken();
-    if (token == null) return null;
+    if (token == null) {
+      await _recordOutcome(key, 'noToken');
+      return null;
+    }
 
     // 1. Find the track: Pathfinder first; v1/search when Pathfinder
     // does not answer at all (a clean no-match falls through to v1 too).
     // A failed lookup proves nothing, so no miss is recorded for it.
-    var (trackId, searchAnswered, _) = await _searchTrackPathfinder(
-      artist: artist,
-      title: title,
-      album: album,
-      duration: duration,
-    );
+    var (trackId, searchAnswered, searchStatus) =
+        await _searchTrackPathfinder(
+          artist: artist,
+          title: title,
+          album: album,
+          duration: duration,
+        );
     if (!searchAnswered) {
-      (trackId, searchAnswered, _) = await _searchTrackV1(
+      int? status;
+      (trackId, searchAnswered, status) = await _searchTrackV1(
         artist: artist,
         title: title,
         album: album,
         duration: duration,
         token: token,
       );
-      if (!searchAnswered) return null;
+      if (!searchAnswered) {
+        await _recordOutcome(key, 'failed', status ?? searchStatus);
+        return null;
+      }
     } else if (trackId == null) {
-      (trackId, searchAnswered, _) = await _searchTrackV1(
+      int? status;
+      (trackId, searchAnswered, status) = await _searchTrackV1(
         artist: artist,
         title: title,
         album: album,
         duration: duration,
         token: token,
       );
-      if (!searchAnswered) return null;
+      if (!searchAnswered) {
+        await _recordOutcome(key, 'failed', status ?? searchStatus);
+        return null;
+      }
     }
-    if (trackId == null) return null;
+    if (trackId == null) {
+      await _recordOutcome(key, 'noMatch');
+      return null;
+    }
 
     // 2. Fetch the canvas: Pathfinder first; the canvaz cache when
     // Pathfinder does not answer at all, or answers with a video canvas
     // that carries no playable mp4 URL (fileId only).
-    var (canvasUrl, canvasAnswered, _, _) = await _fetchCanvasPathfinder(
-      trackId,
-    );
+    var (canvasUrl, canvasAnswered, canvasStatus, _) =
+        await _fetchCanvasPathfinder(
+          trackId,
+        );
     if (!canvasAnswered) {
-      (canvasUrl, canvasAnswered, _) = await _fetchCanvasUrl(trackId, token);
-      if (!canvasAnswered) return null;
+      (canvasUrl, canvasAnswered, canvasStatus) =
+          await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) {
+        await _recordOutcome(key, 'failed', canvasStatus);
+        return null;
+      }
     } else if (canvasUrl == null) {
-      (canvasUrl, canvasAnswered, _) = await _fetchCanvasUrl(trackId, token);
-      if (!canvasAnswered) return null;
+      (canvasUrl, canvasAnswered, canvasStatus) =
+          await _fetchCanvasUrl(trackId, token);
+      if (!canvasAnswered) {
+        await _recordOutcome(key, 'failed', canvasStatus);
+        return null;
+      }
     }
     if (canvasUrl == null) {
       if (recordMiss) await _recordMiss(key);
+      await _recordOutcome(key, 'noCanvas');
       return null;
     }
+    await _recordOutcome(key, 'ok');
     return canvasUrl;
   }
 
@@ -1207,7 +1372,12 @@ class SpotifyCanvasArtwork {
       {'trackUri': 'spotify:track:$trackId'},
     );
     if (root == null) return (null, false, status, null);
-    final canvas = root['data']?['trackUnion']?['canvas'];
+    final trackUnion = root['data']?['trackUnion'];
+    // No track object at all is not "no canvas": the query or the token
+    // was rejected downstream, and recording that as a miss would block
+    // the track for two days on a failure, not on a fact.
+    if (trackUnion == null) return (null, false, status, null);
+    final canvas = trackUnion['canvas'];
     if (canvas is! Map) return (null, true, status, 'sin canvas');
     final url = canvas['url']?.toString();
     final detail =
@@ -1538,3 +1708,10 @@ final spotifyCanvasCookieProvider =
     NotifierProvider<SpotifyCanvasCookieNotifier, String?>(
   SpotifyCanvasCookieNotifier.new,
 );
+
+/// The last recorded Spotify outcome for one track key, for the song
+/// sheet (why a song shows another source instead of Spotify).
+final spotifyCanvasOutcomeProvider = FutureProvider.autoDispose
+    .family<Map<String, dynamic>?, String>((ref, key) async {
+      return SpotifyCanvasArtwork.lastOutcomeFor(key);
+    });

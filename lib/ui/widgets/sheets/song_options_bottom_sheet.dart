@@ -39,6 +39,7 @@ import 'package:looper_player/ui/widgets/sheets/sleep_timer_sheet_content.dart';
 import 'package:looper_player/core/services/haptics/app_haptics.dart';
 import 'package:looper_player/core/utils/ui_utils.dart';
 import 'package:looper_player/features/artwork/data/animated_artwork_service.dart';
+import 'package:looper_player/features/artwork/data/spotify_canvas_artwork.dart';
 import 'package:looper_player/features/artwork/domain/animated_artwork_models.dart';
 
 void showSongOptionsBottomSheet({
@@ -1204,6 +1205,58 @@ class _ArtworkCard extends ConsumerWidget {
     return '${l10n.artworkFolderImage} · $name';
   }
 
+  /// The motion source of [a] as the sheet shows it: the stored source
+  /// stamp when there is one; legacy entries (no stamp) are judged by
+  /// key and URL, like the canvas scan does. Never "Apple Music" for a
+  /// Spotify canvas again. When the entry is not Spotify but the
+  /// selected source uses it, the last Spotify outcome for the track is
+  /// appended, so the sheet says why.
+  static String _motionLabel(
+    AnimatedArtwork a,
+    Map<String, dynamic>? outcome,
+    bool usesSpotify,
+    AppLocalizations l10n,
+  ) {
+    final s = a.source;
+    final String base;
+    if (s != null) {
+      base = switch (s) {
+        'spotify' => l10n.artworkMotionSpotify,
+        'apple' => l10n.artworkMotionApple,
+        'youtube' => l10n.artworkMotionYoutube,
+        'tidal' => l10n.artworkMotionTidal,
+        _ => l10n.artworkMotionApple,
+      };
+    } else if (a.key.startsWith('ytv:') ||
+        _isYoutubeUrl(a.urlSquare) ||
+        _isYoutubeUrl(a.urlTall)) {
+      base = l10n.artworkMotionYoutube;
+    } else if (a.key.startsWith('track:') &&
+        a.urlSquare == null &&
+        a.urlTall != null) {
+      base = l10n.artworkMotionSpotify;
+    } else {
+      base = l10n.artworkMotionApple;
+    }
+    if (s == 'spotify' || !usesSpotify || outcome == null) return base;
+    final reason = switch (outcome['outcome']) {
+      'noCanvas' => l10n.spotifyOutcomeNoCanvas,
+      'noMatch' => l10n.spotifyOutcomeNoMatch,
+      'noToken' => l10n.spotifyOutcomeNoToken,
+      'failed' => outcome['status'] is num
+          ? l10n.spotifyOutcomeFailedStatus(
+              (outcome['status'] as num).toString(),
+            )
+          : l10n.spotifyOutcomeFailed,
+      _ => null,
+    };
+    if (reason == null) return base;
+    return '$base · $reason';
+  }
+
+  static bool _isYoutubeUrl(String? url) =>
+      url != null && url.contains('googlevideo');
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context)!;
@@ -1212,14 +1265,30 @@ class _ArtworkCard extends ConsumerWidget {
         (s) => s.mode == AnimatedArtworkMode.never,
       ),
     );
+    final art = ref.watch(animatedArtworkForSongProvider(song));
+    // Whether the selected source uses Spotify, and the last Spotify
+    // outcome for this track: the sheet must say WHY a song shows
+    // another source instead of Spotify.
+    final usesSpotify = ref.watch(
+      animatedArtworkSettingsProvider.select((s) => s.source.usesSpotify),
+    );
+    final outcome = ref.watch(
+      spotifyCanvasOutcomeProvider(
+        SpotifyCanvasArtwork.trackKey(song.artist ?? '', song.title),
+      ),
+    );
     final String motion;
     if (motionOff) {
       motion = l10n.artworkMotionOff;
     } else {
-      final art = ref.watch(animatedArtworkForSongProvider(song));
       motion = switch (art) {
         AsyncData(value: final a?) when a.hasMotion =>
-          a.key.startsWith('ytv:') ? 'YouTube video' : 'Apple Music',
+          _motionLabel(
+            a,
+            outcome.whenOrNull(data: (v) => v),
+            usesSpotify,
+            l10n,
+          ),
         AsyncLoading() => '…',
         _ => l10n.artworkNotAvailable,
       };
