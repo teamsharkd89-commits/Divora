@@ -7,11 +7,13 @@ import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/motion/scroll_settler.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
+import 'package:looper_player/features/microg/data/account_auth.dart';
 import 'package:looper_player/features/microg/domain/auth_state.dart';
 import 'package:looper_player/features/microg/presentation/providers/auth_provider.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
 import 'package:looper_player/features/library/domain/song_dedupe.dart';
 import 'package:looper_player/features/search/domain/artist_credits.dart';
+import 'package:looper_player/features/search/domain/search_rank.dart';
 import 'package:looper_player/features/online/data/account_data_sync.dart';
 import 'package:looper_player/features/online/data/guest_feed_service.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
@@ -612,8 +614,20 @@ class OnlineSearchState {
     this.continuation,
     this.cardTokens = const {},
     this.cardsLoading = const {},
+    this.topSong,
+    this.topCollection,
+    this.rankedSongs = const [],
+    this.sectionOrder = const [
+      RankSection.songs,
+      RankSection.artists,
+      RankSection.albums,
+      RankSection.playlists,
+    ],
   });
   final String query;
+
+  /// All online songs in fetch order: the ranked first page, then the
+  /// continuation pages [loadMore] appends.
   final List<OnlineSong> songs;
   final List<OnlineCollection> artists;
   final List<OnlineCollection> albums;
@@ -626,6 +640,20 @@ class OnlineSearchState {
   /// Next-page cursors of the artist / album / playlist searches.
   final Map<CollectionKind, String> cardTokens;
   final Set<CollectionKind> cardsLoading;
+
+  /// The ranked best match, when it is a song. Only one of [topSong] and
+  /// [topCollection] is ever set.
+  final OnlineSong? topSong;
+
+  /// The ranked best match, when it is an artist, album or playlist.
+  final OnlineCollection? topCollection;
+
+  /// The ranked first page of songs, in rank order. [loadMore] appends
+  /// to [songs] only, so the top result never moves under the user's feet.
+  final List<OnlineSong> rankedSongs;
+
+  /// Non-empty sections, best-matching first (see search_rank.dart).
+  final List<RankSection> sectionOrder;
 
   List<OnlineCollection> cardsOf(CollectionKind kind) => switch (kind) {
     CollectionKind.artist => artists,
@@ -646,6 +674,10 @@ class OnlineSearchState {
     List<OnlineCollection>? playlists,
     Map<CollectionKind, String>? cardTokens,
     Set<CollectionKind>? cardsLoading,
+    OnlineSong? topSong,
+    OnlineCollection? topCollection,
+    List<OnlineSong>? rankedSongs,
+    List<RankSection>? sectionOrder,
   }) => OnlineSearchState(
     query: query,
     songs: songs ?? this.songs,
@@ -658,6 +690,10 @@ class OnlineSearchState {
     continuation: continuation,
     cardTokens: cardTokens ?? this.cardTokens,
     cardsLoading: cardsLoading ?? this.cardsLoading,
+    topSong: topSong ?? this.topSong,
+    topCollection: topCollection ?? this.topCollection,
+    rankedSongs: rankedSongs ?? this.rankedSongs,
+    sectionOrder: sectionOrder ?? this.sectionOrder,
   );
 }
 
@@ -697,12 +733,25 @@ class OnlineSearchNotifier extends Notifier<OnlineSearchState> {
   /// Same query again (Retry).
   Future<void> retry() => _run(state.query);
 
+  /// The search, Prism's way: the unfiltered page (YouTube's own "Top
+  /// result" card and its songs) and one filtered search per kind, all in
+  /// parallel, then ranked by [rankTopSearch]. Anonymous first (see
+  /// [OnlineApi.searchWithAccount]): a signed search is personalised by
+  /// the account's history, which is what buried the hit; the account is
+  /// only used when the anonymous search comes back empty, and then it
+  /// sticks for the rest of the session.
   Future<void> _run(String query) async {
     state = OnlineSearchState(query: query, loading: true);
     final tokens = <CollectionKind, String>{};
+    final anon = !OnlineApi.searchWithAccount;
+    final signedIn = AccountAuth.instance.signedIn;
     Future<List<OnlineCollection>> cards(CollectionKind k) async {
       try {
-        final (list, token) = await OnlineApi.searchCollectionsPage(query, k);
+        final (list, token) = await OnlineApi.searchCollectionsPage(
+          query,
+          k,
+          anonymous: anon,
+        );
         if (token != null) tokens[k] = token;
         return list;
       } catch (_) {
@@ -711,19 +760,66 @@ class OnlineSearchNotifier extends Notifier<OnlineSearchState> {
     }
 
     try {
-      final songsF = OnlineApi.searchSongs(query);
+      final songsF = OnlineApi.searchSongs(query, anonymous: anon);
+      final topF = OnlineApi.searchTopPage(query, anonymous: anon);
       final artistsF = cards(CollectionKind.artist);
       final albumsF = cards(CollectionKind.album);
       final playlistsF = cards(CollectionKind.playlist);
-      final (songs, token) = await songsF;
-      final next = OnlineSearchState(
+      var (songs, token) = await songsF;
+      var top = await topF;
+      final artists = await artistsF;
+      final albums = await albumsF;
+      final playlists = await playlistsF;
+      // A search asked without the account that found nothing: ask it
+      // again with the account (Prism's SearchAccount: only the songs
+      // search and the unfiltered page need it).
+      if (anon && signedIn) {
+        if (songs.isEmpty) {
+          try {
+            final again = await OnlineApi.searchSongs(query);
+            if (again.$1.isNotEmpty) {
+              songs = again.$1;
+              token = again.$2;
+              OnlineApi.searchWithAccount = true;
+            }
+          } catch (_) {}
+        }
+        if (top.song == null &&
+            top.collection == null &&
+            top.pageSongs.isEmpty) {
+          try {
+            final again = await OnlineApi.searchTopPage(query);
+            if (again.song != null ||
+                again.collection != null ||
+                again.pageSongs.isNotEmpty) {
+              top = again;
+              OnlineApi.searchWithAccount = true;
+            }
+          } catch (_) {}
+        }
+      }
+      final ranked = rankTopSearch(
         query: query,
         songs: songs,
-        artists: await artistsF,
-        albums: await albumsF,
-        playlists: await playlistsF,
+        artists: artists,
+        albums: albums,
+        playlists: playlists,
+        cardSong: top.song,
+        cardCollection: top.collection,
+        pageSongs: top.pageSongs,
+      );
+      final next = OnlineSearchState(
+        query: query,
+        songs: ranked.songs,
+        artists: ranked.artists,
+        albums: ranked.albums,
+        playlists: ranked.playlists,
         continuation: token,
         cardTokens: tokens,
+        topSong: ranked.topSong,
+        topCollection: ranked.topCollection,
+        rankedSongs: ranked.songs,
+        sectionOrder: ranked.sectionOrder,
       );
       if (state.query != query) return;
       state = next;
@@ -1212,3 +1308,4 @@ final homeHeroOnlineProvider =
         pool: pool.values.toList(),
       );
     });
+

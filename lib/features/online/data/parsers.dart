@@ -20,6 +20,7 @@ class OnlineSong {
     this.thumbnail,
     this.videoType,
     this.year,
+    this.plays,
   });
 
   final String videoId;
@@ -36,8 +37,19 @@ class OnlineSong {
   /// Release year, only where the response states it.
   final int? year;
 
+  /// How often the song has been played ("189M plays" in its row), only
+  /// where the response states it. Search rows carry it in a third
+  /// column; it is what orders songs of the same title (see
+  /// search_rank.dart). Null means YouTube did not say.
+  final int? plays;
+
   /// The album recording: its timing matches album-timed lyrics.
   bool get isAlbumAudio => videoType == videoTypeAlbum;
+
+  /// An official music video or a fan upload, as opposed to the album
+  /// audio. Prism's `isVideo`: the same two types.
+  bool get isVideo =>
+      videoType == videoTypeOfficial || videoType == videoTypeFanUpload;
 
   String get path => 'yt:$videoId';
 
@@ -61,6 +73,7 @@ class OnlineSong {
     'th': thumbnail,
     if (videoType != null) 'vt': videoType,
     if (year != null) 'y': year,
+    if (plays != null) 'p': plays,
   };
 
   static OnlineSong? fromJson(Object? j) {
@@ -74,13 +87,97 @@ class OnlineSong {
       thumbnail: j['th'] as String?,
       videoType: j['vt'] as String?,
       year: j['y'] as int?,
+      plays: j['p'] as int?,
     );
   }
 }
 
 const videoTypeAlbum = 'MUSIC_VIDEO_TYPE_ATV';
+const videoTypeOfficial = 'MUSIC_VIDEO_TYPE_OMV';
 const videoTypeFanUpload = 'MUSIC_VIDEO_TYPE_UGC';
 const videoTypePodcast = 'MUSIC_VIDEO_TYPE_PODCAST_EPISODE';
+
+/// The first number in [text] with its size word ("189M plays",
+/// "189 M reproducciones", "7963만회 재생", "79 Mio. Wiedergaben",
+/// "443.157 Aufrufe"); 0 when there's none. (Prism's SearchRank.count.)
+int countNumber(String text) {
+  final m = _countRegex.firstMatch(text);
+  if (m == null) return 0;
+  final raw = m.group(1)!;
+  // "72,5" / "7.25" are decimals, "789 000" / "1,234" thousands.
+  final dec = RegExp(r'[.,](\d{1,2})$').firstMatch(raw);
+  double? number;
+  if (dec != null) {
+    final head = raw
+        .substring(0, raw.length - dec.group(0)!.length)
+        .replaceAll(RegExp(r'[., ]'), '');
+    number = double.tryParse('$head.${dec.group(1)}');
+  } else {
+    number = double.tryParse(raw.replaceAll(RegExp(r'[., ]'), ''));
+  }
+  if (number == null) return 0;
+  final unit = m.group(2)!.toLowerCase().replaceAll(RegExp(r'\.+$'), '');
+  var mult = 1.0;
+  for (final e in _countUnits.entries) {
+    if (unit.startsWith(e.key)) {
+      mult = e.value;
+      break;
+    }
+  }
+  return (number * mult).toLong();
+}
+
+// Letters plus combining marks: Thai "ล้าน" and Hindi "लाख" carry vowel
+// signs. Checked in order by prefix: longer words before the shorter
+// ones they start with ("mil" before "mi", "mln" before "m").
+final _countRegex = RegExp(
+  r'(\d[\d., ]*\d|\d)\s*([\p{L}\p{M}.]*)',
+  unicode: true,
+);
+
+const _countUnits = <String, double>{
+  'mrd': 1e9,
+  'bn': 1e9,
+  '億': 1e8,
+  '亿': 1e8,
+  '억': 1e8,
+  'crore': 1e7,
+  'क': 1e7,
+  'lakh': 1e5,
+  'लाख': 1e5,
+  'mil': 1e3,
+  'mio': 1e6,
+  'mln': 1e6,
+  'млн': 1e6,
+  'mn': 1e6,
+  'mi': 1e6,
+  'jt': 1e6,
+  'tr': 1e6,
+  'ล้าน': 1e6,
+  'مليون': 1e6,
+  'ألف': 1e3,
+  '萬': 1e4,
+  '万': 1e4,
+  '만': 1e4,
+  'тыс': 1e3,
+  'тис': 1e3,
+  'tys': 1e3,
+  'tsd': 1e3,
+  'rb': 1e3,
+  'k': 1e3,
+  'm': 1e6,
+  'b': 1e9,
+};
+
+/// "444M monthly audience", "3.55K subscribers" -> a number. In other
+/// languages too: the first number in the artist's subtitle with the size
+/// word right after it.
+int audienceOf(String? subtitle) {
+  if (subtitle == null) return 0;
+  final i = subtitle.indexOf(' • ');
+  final rest = i < 0 ? subtitle : subtitle.substring(i + 3);
+  return countNumber(rest);
+}
 
 enum CollectionKind { album, playlist, artist }
 
@@ -755,6 +852,19 @@ OnlineSong? songFromListItem(
   for (final run in restRuns) {
     duration ??= parseDuration(run['text'] as String?);
   }
+  // How often it's been played: a song row's own third column ("189M
+  // plays"). Search rows carry it; it is what orders songs of the same
+  // title (see search_rank.dart).
+  int? plays;
+  for (final c in columns.skip(2)) {
+    final text = c as String?;
+    if (text == null || !text.contains(RegExp(r'\d'))) continue;
+    final n = countNumber(text);
+    if (n > 0) {
+      plays = n;
+      break;
+    }
+  }
 
   return OnlineSong(
     videoId: videoId,
@@ -764,6 +874,7 @@ OnlineSong? songFromListItem(
     durationMs: duration,
     thumbnail: bestThumbnail(r['thumbnail']) ?? thumbFallback,
     videoType: type,
+    plays: plays,
   );
 }
 
@@ -1087,6 +1198,115 @@ String? homeContinuation(Map<String, dynamic> json) =>
   return (songs, token);
 }
 
+/// The unfiltered search page: YouTube Music's own "Top result" card
+/// (`musicCardShelfRenderer`) and the songs on the same page (not videos).
+/// The card is YouTube's own best guess, good at abbreviations and typos
+/// ("adtr", "taylor swfit"). The page songs sometimes hold the song a
+/// title is known for when the song search leaves it out ("halo":
+/// Beyoncé's, under a Halo game soundtrack card).
+typedef OnlineTopPage = ({
+  OnlineSong? song,
+  OnlineCollection? collection,
+  List<OnlineSong> pageSongs,
+});
+
+OnlineTopPage parseSearchTopPage(Map<String, dynamic> json) {
+  final card = findAll(json, 'musicCardShelfRenderer').firstOrNull;
+  final (song, collection) =
+      card == null ? (null, null) : _cardFromShelf(card);
+  final pageSongs = [
+    for (final r in findAll(json, 'musicResponsiveListItemRenderer'))
+      ?songFromListItem(r),
+  ].where((s) => !s.isVideo).toList();
+  return (song: song, collection: collection, pageSongs: pageSongs);
+}
+
+/// The "Top result" card of YouTube Music's unfiltered search: an artist,
+/// album, playlist or song. (Prism's Parser.card.)
+(OnlineSong?, OnlineCollection?) _cardFromShelf(Map<String, dynamic> r) {
+  final titleRuns = _runs(r['title']);
+  final title = runText(r['title']);
+  if (title == null || title.isEmpty) return (null, null);
+  final subtitleRuns = _runs(r['subtitle']);
+  final subtitle = runText(r['subtitle']);
+  final thumb = bestThumbnail(r['thumbnail']);
+  final nav =
+      _at(titleRuns.firstOrNull, ['navigationEndpoint']) ?? _at(r, ['onTap']);
+  final watch = _at(nav, ['watchEndpoint']);
+  if (watch is Map) {
+    final videoId = watch['videoId'] as String?;
+    if (videoId == null) return (null, null);
+    final vt = _videoType(<String, dynamic>{
+      'navigationEndpoint': <String, dynamic>{'watchEndpoint': watch},
+    });
+    if (vt == videoTypePodcast) return (null, null);
+    int? duration;
+    for (final run in subtitleRuns.reversed) {
+      duration ??= parseDuration(run['text'] as String?);
+    }
+    final artists = _artistsFrom(subtitleRuns);
+    final albumRun = subtitleRuns.where(_isAlbumRun).firstOrNull;
+    final isVideo =
+        vt == videoTypeOfficial || vt == videoTypeFanUpload;
+    // A video card's views ("Video • Black Gryph0n & Baasik • 52M views
+    // • 2:44"); a song card says none.
+    final plays =
+        isVideo && subtitle != null ? _countAfterArtist(subtitle, 2) : null;
+    return (
+      OnlineSong(
+        videoId: videoId,
+        title: title,
+        artist: artists,
+        album: albumRun?['text'] as String?,
+        durationMs: duration,
+        thumbnail: thumb,
+        videoType: vt,
+        plays: plays,
+      ),
+      null,
+    );
+  }
+  final browse = _at(nav, ['browseEndpoint']);
+  if (browse is! Map) return (null, null);
+  final browseId = browse['browseId'] as String?;
+  if (browseId == null) return (null, null);
+  final kind = _kindFor(
+    _at(browse, [
+          'browseEndpointContextSupportedConfigs',
+          'browseEndpointContextMusicConfig',
+          'pageType',
+        ])
+        as String?,
+    browseId,
+  );
+  if (kind == null) return (null, null);
+  return (
+    null,
+    OnlineCollection(
+      browseId: browseId,
+      title: title,
+      kind: kind,
+      subtitle: subtitle,
+      thumbnail: thumb,
+    ),
+  );
+}
+
+/// A view count in a subtitle ("Black Gryph0n & Baasik • 52M views •
+/// 2:44"; a card's starts "Video • …"): the first segment with a number
+/// after the [skip] leading ones (the type, the artist, whose name may
+/// hold digits), not the length. Null when there's none.
+int? _countAfterArtist(String subtitle, int skip) {
+  final parts = subtitle.split(' • ').skip(skip).map((s) => s.trim());
+  for (final p in parts) {
+    if (p.contains(RegExp(r'\d')) && parseDuration(p) == null) {
+      final n = countNumber(p);
+      if (n > 0) return n;
+    }
+  }
+  return null;
+}
+
 /// Album / artist / playlist rows from a filtered search.
 List<OnlineCollection> parseCollectionSearch(Map<String, dynamic> json) => [
   for (final r in findAll(json, 'musicResponsiveListItemRenderer'))
@@ -1360,3 +1580,4 @@ String? parseCounterpart(Object? json, String videoId) {
 
   return search(json);
 }
+

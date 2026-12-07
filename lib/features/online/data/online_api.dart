@@ -24,14 +24,26 @@ class OnlinePlaylistAddException implements Exception {
 }
 
 /// YouTube Music reads. Search filter params verified November 2026.
+/// They travel decoded in the JSON body ("%3D" is only how they look in a
+/// URL): Prism sends them decoded, and an encoded value in the body is not
+/// a filter YouTube recognises.
 abstract final class OnlineApi {
-  static const _songs = 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D';
-  static const _albums = 'EgWKAQIYAWoKEAkQAxAEEAkQBQ%3D%3D';
-  static const _artists = 'EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D';
-  static const _playlists = 'EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D';
+  static const _songs = 'EgWKAQIIAWoKEAkQBRAKEAMQBA==';
+  static const _albums = 'EgWKAQIYAWoKEAkQAxAEEAkQBQ==';
+  static const _artists = 'EgWKAQIgAWoKEAkQChAFEAMQBA==';
+  static const _playlists = 'EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=';
 
   /// Cap for long playlist walks (100 rows a page).
   static const _maxPages = 50;
+
+  /// Searches go with the account for the rest of the session once the
+  /// account found what the anonymous search didn't (Prism's
+  /// SearchAccount). Searches and the account: they go without it, so
+  /// they stay out of the account's YouTube search history; but where
+  /// YouTube Music needs Premium, its song search comes back empty
+  /// without the account, so such a search that comes back empty is
+  /// asked once more with the account.
+  static bool searchWithAccount = false;
 
   static InnerTube get _it => InnerTube.instance;
 
@@ -39,6 +51,7 @@ abstract final class OnlineApi {
     String query, {
     String? continuation,
     bool automatic = false,
+    bool anonymous = false,
   }) async => parseSongSearch(
     await _it.music(
       'search',
@@ -46,6 +59,23 @@ abstract final class OnlineApi {
           ? {'query': query, 'params': _songs}
           : {'continuation': continuation},
       automatic: automatic,
+      anonymous: anonymous,
+    ),
+  );
+
+  /// YouTube Music's own "Top result" card and the songs on the same
+  /// unfiltered search page. No filter params: the mixed page is what
+  /// carries the card.
+  static Future<OnlineTopPage> searchTopPage(
+    String query, {
+    bool automatic = false,
+    bool anonymous = false,
+  }) async => parseSearchTopPage(
+    await _it.music(
+      'search',
+      {'query': query},
+      automatic: automatic,
+      anonymous: anonymous,
     ),
   );
 
@@ -63,6 +93,7 @@ abstract final class OnlineApi {
     CollectionKind kind, {
     String? continuation,
     bool automatic = false,
+    bool anonymous = false,
   }) async {
     final params = switch (kind) {
       CollectionKind.album => _albums,
@@ -76,6 +107,7 @@ abstract final class OnlineApi {
             ? {'query': query, 'params': params}
             : {'continuation': continuation},
         automatic: automatic,
+        anonymous: anonymous,
       ),
     );
     return (cards.where((c) => c.kind == kind).toList(), token);
@@ -450,3 +482,4 @@ abstract final class OnlineApi {
     return OnlinePlaylistAddResult(added: added, failed: failed);
   }
 }
+

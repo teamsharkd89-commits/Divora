@@ -323,11 +323,16 @@ class InnerTube {
 
   /// POST to music.youtube.com as WEB_REMIX, signed in when an account is.
   /// [automatic] marks background work, which is refused during a 429 hold;
-  /// user actions always go out.
+  /// user actions always go out. [anonymous] sends the call without the
+  /// account (no cookies, no brand-account delegation; the visitor id
+  /// stays): searches go that way first, so they stay out of the account's
+  /// YouTube search history and YouTube answers with its canonical
+  /// ranking instead of a personalised one (Prism's SearchAccount).
   Future<Map<String, dynamic>> music(
     String endpoint,
     Map<String, dynamic> body, {
     bool automatic = false,
+    bool anonymous = false,
   }) async {
     if (!OnlineSettingsNotifier.current.enabled) {
       throw StreamUnavailableException('online music is turned off');
@@ -351,7 +356,8 @@ class InnerTube {
         },
         ...body,
       };
-      final auth = await AccountAuth.instance.headers();
+      final auth =
+          anonymous ? const <String, String>{} : await AccountAuth.instance.headers();
       final res = await client
           .post(
             Uri.parse(
@@ -475,3 +481,4 @@ class InnerTube {
     return (res.statusCode, body);
   }
 }
+

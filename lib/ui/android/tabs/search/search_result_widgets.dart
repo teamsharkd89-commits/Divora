@@ -472,6 +472,99 @@ class _TopResultCard extends ConsumerWidget {
   }
 }
 
+/// The best-matching artist, album or playlist, as a card that opens it
+/// on tap. The same shape as [_TopResultCard], with an open button instead
+/// of play.
+class _TopResultCollectionCard extends StatelessWidget {
+  final OnlineCollection collection;
+  final String query;
+  final VoidCallback onOpen;
+
+  const _TopResultCollectionCard({
+    required this.collection,
+    required this.query,
+    required this.onOpen,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colorScheme = Theme.of(context).colorScheme;
+    final isArtist = collection.kind == CollectionKind.artist;
+    return Material(
+      color: Colors.white.withValues(alpha: 0.055),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () {
+          AppHaptics.light();
+          onOpen();
+          openOnlineCollection(context, collection);
+        },
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              _Thumb(
+                url: collection.thumbnail,
+                icon: isArtist ? LucideIcons.user : LucideIcons.disc3,
+                round: isArtist,
+                size: 76,
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _Highlighted(
+                      text: collection.title,
+                      query: query,
+                      style: AppFonts.jostStyle(
+                        color: Colors.white,
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      collection.subtitle ??
+                          switch (collection.kind) {
+                            CollectionKind.artist => l10n.artist,
+                            CollectionKind.album => l10n.albums,
+                            CollectionKind.playlist => l10n.playlists,
+                          },
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppFonts.jostStyle(
+                        color: Colors.white.withValues(alpha: 0.6),
+                        fontSize: 14,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: colorScheme.primary,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.arrow_forward_rounded,
+                  color: colorScheme.onPrimary,
+                  size: 24,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// YouTube results for one card kind under a filter chip (Artists, Albums,
 /// Playlists), loading the next page as the list end scrolls into view.
 class _OnlineCardsSliver extends ConsumerStatefulWidget {
@@ -594,3 +687,4 @@ class _OnlineCardsSliverState extends ConsumerState<_OnlineCardsSliver> {
     );
   }
 }
+

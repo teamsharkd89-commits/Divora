@@ -1,7 +1,7 @@
 import 'package:looper_player/core/motion/looper_scroll_physics.dart';
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/online/data/parsers.dart'
-    show CollectionKind, OnlineSong;
+    show CollectionKind, OnlineCollection;
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
 import 'package:looper_player/core/providers/collection_navigation.dart';
@@ -26,6 +26,7 @@ import 'package:looper_player/features/playlists/data/services/playlist_service.
 import 'package:looper_player/features/playlists/presentation/screens/playlist_view.dart'
     show playlistProvider;
 import 'package:looper_player/features/search/domain/artist_credits.dart';
+import 'package:looper_player/features/search/domain/search_rank.dart';
 import 'package:looper_player/features/search/domain/lyric_snippet.dart';
 import 'package:looper_player/features/search/presentation/screens/search_view.dart';
 import 'package:looper_player/features/analyze/presentation/widgets/analyze_common.dart'
@@ -185,26 +186,42 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
     final selecting = _selected.isNotEmpty && results != null;
 
     final onlineActive = ref.watch(onlineActiveProvider);
-    // One ranked song list: the local matches merged with the fresh
-    // YouTube Music results (YouTube's order breaks ties), so a YouTube
-    // top hit is never buried under local matches. Only the online results
-    // for this exact query merge in — a stale page from the previous query
-    // never leaks into the new one.
     final onlineState = ref.watch(onlineSearchProvider);
+    final onlineForQuery = onlineActive && onlineState.query == query;
+    final sectionOrder = onlineForQuery
+        ? onlineState.sectionOrder
+        : const [
+            RankSection.songs,
+            RankSection.artists,
+            RankSection.albums,
+            RankSection.playlists,
+          ];
+    // One ranked song list: the ranked first page of YouTube Music
+    // results merged with the local matches (a downloaded twin keeps its
+    // local row at the ranked place), then the "load more" pages, then
+    // the local-only songs. Only the online results for this exact query
+    // merge in — a stale page from the previous query never leaks into
+    // the new one.
     final display = results == null
         ? null
         : SearchResults(
-            songs: rankSearchSongs(
+            songs: mergeRankedSongs(
+              ranked: onlineForQuery ? onlineState.rankedSongs : const [],
+              extra: onlineForQuery ? onlineState.songs : const [],
               local: results.songs,
-              online: onlineActive && onlineState.query == query
-                  ? onlineState.songs
-                  : const <OnlineSong>[],
-              query: query,
             ),
             albums: results.albums,
             artists: results.artists,
             playlists: results.playlists,
             genres: results.genres,
+            topSong: onlineForQuery ? onlineState.topSong : null,
+            topCollection: onlineForQuery ? onlineState.topCollection : null,
+            onlineArtists: onlineForQuery ? onlineState.artists : const [],
+            onlineAlbums: onlineForQuery ? onlineState.albums : const [],
+            onlinePlaylists: onlineForQuery
+                ? onlineState.playlists
+                : const [],
+            sectionOrder: sectionOrder,
           );
     // Online result sizes, so YouTube-only kinds get a filter chip too.
     final online = onlineActive
@@ -322,7 +339,7 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
 
 /// The kinds that have matches in [results], in chip order, with how many.
 /// [_SearchKind.all] is always present.
-/// Chip counts: songs is the merged ranked list ([rankSearchSongs] —
+/// Chip counts: songs is the merged ranked list ([mergeRankedSongs] —
 /// local + online, deduplicated), so it is NOT added to [online] again;
 /// artists, albums and playlists are local matches plus [online]. A kind
 /// with none of either gets no chip.

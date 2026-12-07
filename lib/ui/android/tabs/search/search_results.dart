@@ -124,11 +124,57 @@ class _SearchResultsBody extends ConsumerWidget {
     ];
   }
 
-  List<Widget> _overview(WidgetRef ref, AppLocalizations l10n) {
-    final songs = results.songs;
-    final moreSongs = songs.skip(1).take(_previewSongs).toList();
-    return [
-      if (songs.isNotEmpty) ...[
+  List<Widget> _overview(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) {
+    // The ranked best match: YouTube Music's own card, or the best of the
+    // ranked songs and collections when there is no card. A downloaded
+    // twin shows its local row, not a second copy.
+    final topSong = results.topSong;
+    final topCollection = results.topCollection;
+    final Song? topSongRow = topSong == null
+        ? null
+        : results.songs
+                .where((s) => s.path == 'yt:${topSong.videoId}')
+                .firstOrNull ??
+            topSong.toSong();
+    // The song the top card shows: the ranked top when there is one, the
+    // first song otherwise. The songs preview skips it, so it is never
+    // shown twice.
+    final topRowSong =
+        topSongRow ?? (results.songs.isEmpty ? null : results.songs.first);
+    final previewSongs = results.songs
+        .where((s) => s != topRowSong)
+        .take(_previewSongs)
+        .toList();
+    final widgets = <Widget>[
+      if (topSongRow != null || topCollection != null) ...[
+        SliverToBoxAdapter(
+          child: _SectionHeader(
+            label: l10n.searchTopEyebrow,
+            title: l10n.searchResultTitle,
+          ),
+        ),
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: topCollection != null
+                ? _TopResultCollectionCard(
+                    collection: topCollection,
+                    query: query,
+                    onOpen: onRemember,
+                  )
+                : _TopResultCard(
+                    song: topSongRow!,
+                    query: query,
+                    onPlay: onRemember,
+                  ),
+          ),
+        ),
+      ] else if (results.songs.isNotEmpty) ...[
+        // Offline (or no card): the first song is the top result, as before.
         SliverToBoxAdapter(
           child: _SectionHeader(
             label: l10n.searchTopEyebrow,
@@ -139,46 +185,125 @@ class _SearchResultsBody extends ConsumerWidget {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: _TopResultCard(
-              song: songs.first,
+              song: results.songs.first,
               query: query,
               onPlay: onRemember,
             ),
           ),
         ),
       ],
-      if (moreSongs.isNotEmpty) ...[
-        SliverToBoxAdapter(
-          child: _SectionHeader(
-            label: l10n.searchMatchingEyebrow,
-            title: l10n.songs,
-            actionLabel: songs.length > _previewSongs + 1 ? l10n.viewAll : null,
-            onAction: () => onShowKind(_SearchKind.songs),
-          ),
+    ];
+    // Sections, best-matching first (see search_rank.dart); genres are
+    // local only and always last.
+    for (final section in results.sectionOrder) {
+      switch (section) {
+        case RankSection.songs:
+          widgets.addAll(_songsPreview(l10n, previewSongs));
+        case RankSection.artists:
+          widgets.addAll(_artistsPreview(context, ref, l10n));
+        case RankSection.albums:
+          widgets.addAll(_albumsPreview(context, ref, l10n));
+        case RankSection.playlists:
+          widgets.addAll(_playlistsPreview(context, ref, l10n));
+      }
+    }
+    widgets.addAll(
+      _previewSection(
+        l10n: l10n,
+        title: l10n.genres,
+        kind: _SearchKind.genres,
+        items: results.genres,
+        row: (genre) => _genreRow(ref, l10n, genre),
+      ),
+    );
+    return widgets;
+  }
+
+  List<Widget> _songsPreview(AppLocalizations l10n, List<Song> previewSongs) {
+    if (previewSongs.isEmpty) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          label: l10n.searchMatchingEyebrow,
+          title: l10n.songs,
+          actionLabel: results.songs.length > _previewSongs + 1
+              ? l10n.viewAll
+              : null,
+          onAction: () => onShowKind(_SearchKind.songs),
         ),
+      ),
+      searchCardSliver(
+        SliverList.list(
+          children: [for (final song in previewSongs) _song(l10n, song)],
+        ),
+      ),
+    ];
+  }
+
+  /// One online artist / album / playlist row, as in the kind tabs.
+  Widget _onlineCollectionRow(
+    BuildContext context,
+    AppLocalizations l10n,
+    OnlineCollection c,
+  ) => _ResultRow(
+    thumb: _Thumb(
+      url: c.thumbnail,
+      icon: c.kind == CollectionKind.artist
+          ? LucideIcons.user
+          : LucideIcons.disc3,
+      round: c.kind == CollectionKind.artist,
+    ),
+    title: c.title,
+    subtitle:
+        c.subtitle ??
+        switch (c.kind) {
+          CollectionKind.artist => l10n.artist,
+          CollectionKind.album => l10n.albums,
+          CollectionKind.playlist => l10n.playlists,
+        },
+    query: query,
+    onTap: () {
+      onRemember();
+      openOnlineCollection(context, c);
+    },
+  );
+
+  List<Widget> _artistsPreview(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) {
+    final online = results.onlineArtists;
+    final local = results.artists;
+    if (online.isEmpty && local.isEmpty) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          label: l10n.searchMatchingEyebrow,
+          title: l10n.artists,
+          actionLabel: online.length + local.length > 4 ? l10n.viewAll : null,
+          onAction: () => onShowKind(_SearchKind.artists),
+        ),
+      ),
+      if (online.isNotEmpty)
         searchCardSliver(
           SliverList.list(
-            children: [for (final song in moreSongs) _song(l10n, song)],
+            children: [
+              for (final c in online.take(_previewRows))
+                _onlineCollectionRow(context, l10n, c),
+            ],
           ),
         ),
-      ],
-      if (results.artists.isNotEmpty) ...[
-        SliverToBoxAdapter(
-          child: _SectionHeader(
-            label: l10n.searchMatchingEyebrow,
-            title: l10n.artists,
-            actionLabel: results.artists.length > 4 ? l10n.viewAll : null,
-            onAction: () => onShowKind(_SearchKind.artists),
-          ),
-        ),
+      if (local.isNotEmpty)
         SliverToBoxAdapter(
           child: SizedBox(
             height: 132,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 10),
-              itemCount: results.artists.length,
+              itemCount: local.length,
               itemBuilder: (context, index) {
-                final artist = results.artists[index];
+                final artist = local[index];
                 return _ArtistBubble(
                   artist: artist,
                   onTap: () {
@@ -190,25 +315,45 @@ class _SearchResultsBody extends ConsumerWidget {
             ),
           ),
         ),
-      ],
-      if (results.albums.isNotEmpty) ...[
-        SliverToBoxAdapter(
-          child: _SectionHeader(
-            label: l10n.searchMatchingEyebrow,
-            title: l10n.albums,
-            actionLabel: results.albums.length > 3 ? l10n.viewAll : null,
-            onAction: () => onShowKind(_SearchKind.albums),
+    ];
+  }
+
+  List<Widget> _albumsPreview(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) {
+    final online = results.onlineAlbums;
+    final local = results.albums;
+    if (online.isEmpty && local.isEmpty) return const [];
+    return [
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          label: l10n.searchMatchingEyebrow,
+          title: l10n.albums,
+          actionLabel: online.length + local.length > 3 ? l10n.viewAll : null,
+          onAction: () => onShowKind(_SearchKind.albums),
+        ),
+      ),
+      if (online.isNotEmpty)
+        searchCardSliver(
+          SliverList.list(
+            children: [
+              for (final c in online.take(_previewRows))
+                _onlineCollectionRow(context, l10n, c),
+            ],
           ),
         ),
+      if (local.isNotEmpty)
         SliverToBoxAdapter(
           child: SizedBox(
             height: 184,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 10),
-              itemCount: results.albums.length,
+              itemCount: local.length,
               itemBuilder: (context, index) {
-                final album = results.albums[index];
+                final album = local[index];
                 return _AlbumCard(
                   album: album,
                   onTap: () {
@@ -220,20 +365,38 @@ class _SearchResultsBody extends ConsumerWidget {
             ),
           ),
         ),
-      ],
-      ..._previewSection(
-        l10n: l10n,
-        title: l10n.playlists,
-        kind: _SearchKind.playlists,
-        items: results.playlists,
-        row: (playlist) => _playlistRow(ref, l10n, playlist),
+    ];
+  }
+
+  List<Widget> _playlistsPreview(
+    BuildContext context,
+    WidgetRef ref,
+    AppLocalizations l10n,
+  ) {
+    final online = results.onlinePlaylists;
+    final local = results.playlists;
+    if (online.isEmpty && local.isEmpty) return const [];
+    final total = online.length + local.length;
+    return [
+      SliverToBoxAdapter(
+        child: _SectionHeader(
+          label: l10n.searchMatchingEyebrow,
+          title: l10n.playlists,
+          actionLabel: total > _previewRows ? l10n.viewAll : null,
+          onAction: () => onShowKind(_SearchKind.playlists),
+        ),
       ),
-      ..._previewSection(
-        l10n: l10n,
-        title: l10n.genres,
-        kind: _SearchKind.genres,
-        items: results.genres,
-        row: (genre) => _genreRow(ref, l10n, genre),
+      searchCardSliver(
+        SliverList.list(
+          children: [
+            for (final c in online.take(_previewRows))
+              _onlineCollectionRow(context, l10n, c),
+            if (online.length < _previewRows)
+              for (final playlist
+                  in local.take(_previewRows - online.length))
+                _playlistRow(ref, l10n, playlist),
+          ],
+        ),
       ),
     ];
   }
@@ -260,7 +423,7 @@ class _SearchResultsBody extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final slivers = switch (kind) {
-      _SearchKind.all => _overview(ref, l10n),
+      _SearchKind.all => _overview(context, ref, l10n),
       _SearchKind.songs => _allSongs(l10n),
       _SearchKind.artists => [
         const SliverToBoxAdapter(child: SizedBox(height: 4)),
@@ -338,3 +501,4 @@ class _SearchResultsBody extends ConsumerWidget {
     );
   }
 }
+

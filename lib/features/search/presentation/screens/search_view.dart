@@ -1,7 +1,8 @@
 import 'package:looper_player/core/motion/looper_scroll_physics.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/online/data/parsers.dart'
-    show OnlineSong;
+    show OnlineCollection, OnlineSong;
+import 'package:looper_player/features/search/domain/search_rank.dart';
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/sources/presentation/source_search_sliver.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
@@ -45,12 +46,40 @@ class SearchResults {
   final List<Playlist> playlists;
   final List<String> genres;
 
+  /// The ranked best match, when it is a song. Only one of [topSong] and
+  /// [topCollection] is ever set (see search_rank.dart).
+  final OnlineSong? topSong;
+
+  /// The ranked best match, when it is an artist, album or playlist.
+  final OnlineCollection? topCollection;
+
+  /// The online artists, albums and playlists of this search, in rank
+  /// order (the Todo tab shows their previews; the kind tabs show them
+  /// all).
+  final List<OnlineCollection> onlineArtists;
+  final List<OnlineCollection> onlineAlbums;
+  final List<OnlineCollection> onlinePlaylists;
+
+  /// Non-empty sections, best-matching first (see search_rank.dart).
+  final List<RankSection> sectionOrder;
+
   SearchResults({
     required this.songs,
     required this.albums,
     required this.artists,
     this.playlists = const [],
     this.genres = const [],
+    this.topSong,
+    this.topCollection,
+    this.onlineArtists = const [],
+    this.onlineAlbums = const [],
+    this.onlinePlaylists = const [],
+    this.sectionOrder = const [
+      RankSection.songs,
+      RankSection.artists,
+      RankSection.albums,
+      RankSection.playlists,
+    ],
   });
 
   bool get isEmpty =>
@@ -58,7 +87,12 @@ class SearchResults {
       albums.isEmpty &&
       artists.isEmpty &&
       playlists.isEmpty &&
-      genres.isEmpty;
+      genres.isEmpty &&
+      topSong == null &&
+      topCollection == null &&
+      onlineArtists.isEmpty &&
+      onlineAlbums.isEmpty &&
+      onlinePlaylists.isEmpty;
 }
 
 /// The title without a trailing " (…)" or " […]" suffix, so a track
@@ -98,66 +132,6 @@ int songSearchScore(Song song, String lowerQuery) {
   if (artist.contains(lowerQuery) || album.contains(lowerQuery)) return 30;
 
   return 0;
-}
-
-/// Merges the local library matches ([local], Isar rows — already including
-/// online songs seen before) with the fresh YouTube Music results
-/// ([online], in YouTube's relevance order) into ONE relevance-ranked song
-/// list, so a YouTube top hit is never buried under local matches.
-///
-/// Ranking: [songSearchScore] first (an exact title match — "Wiggle" for
-/// "wiggle" — beats a prefix match, which beats a lyrics/artist match);
-/// ties break by YouTube's order for online songs, then alphabetically
-/// for local-only songs. A song already in [local] (same `yt:` path) keeps
-/// its local row — the downloaded/owned copy — but inherits YouTube's
-/// rank, so the top hit does not sink below other results just because it
-/// was already seen. Pure function, no DB dependency.
-List<Song> rankSearchSongs({
-  required List<Song> local,
-  required List<OnlineSong> online,
-  required String query,
-}) {
-  final lowerQuery = query.toLowerCase();
-  final byPath = <String, ({Song song, int score, int ytIndex})>{};
-  // Local songs have no YouTube position: they lose ties to online songs,
-  // then sort alphabetically among themselves.
-  const localYtIndex = 1 << 30;
-  for (final song in local) {
-    byPath.putIfAbsent(
-      song.path,
-      () => (
-        song: song,
-        score: songSearchScore(song, lowerQuery),
-        ytIndex: localYtIndex,
-      ),
-    );
-  }
-  for (var i = 0; i < online.length; i++) {
-    final song = online[i].toSong();
-    final onlineScore = songSearchScore(song, lowerQuery);
-    final existing = byPath[song.path];
-    if (existing != null) {
-      // Twin already shown as the owned row: keep the local row, but
-      // inherit YouTube's rank (and the better score) so the top hit
-      // keeps its place.
-      byPath[song.path] = (
-        song: existing.song,
-        score: existing.score > onlineScore ? existing.score : onlineScore,
-        ytIndex: i,
-      );
-      continue;
-    }
-    byPath[song.path] = (song: song, score: onlineScore, ytIndex: i);
-  }
-  final scored = byPath.values.toList();
-  scored.sort((a, b) {
-    if (a.score != b.score) return b.score.compareTo(a.score);
-    if (a.ytIndex != b.ytIndex) return a.ytIndex.compareTo(b.ytIndex);
-    return a.song.title.toLowerCase().compareTo(
-      b.song.title.toLowerCase(),
-    );
-  });
-  return [for (final e in scored) e.song];
 }
 
 @Riverpod(keepAlive: true)
