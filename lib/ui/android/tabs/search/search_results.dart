@@ -129,9 +129,9 @@ class _SearchResultsBody extends ConsumerWidget {
     WidgetRef ref,
     AppLocalizations l10n,
   ) {
-    // The ranked best match: YouTube Music's own card, or the best of the
-    // ranked songs and collections when there is no card. A downloaded
-    // twin shows its local row, not a second copy.
+    // The best match: Mochy's pick over the summary (see
+    // mochy_search.dart). A downloaded twin shows its local row, not a
+    // second copy.
     final topSong = results.topSong;
     final topCollection = results.topCollection;
     final Song? topSongRow = topSong == null
@@ -193,8 +193,8 @@ class _SearchResultsBody extends ConsumerWidget {
         ),
       ],
     ];
-    // Sections, best-matching first (see search_rank.dart); genres are
-    // local only and always last.
+    // Sections in the summary's order (see mochy_search.dart); genres
+    // are local only and always last.
     for (final section in results.sectionOrder) {
       switch (section) {
         case RankSection.songs:

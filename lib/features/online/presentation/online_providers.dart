@@ -7,13 +7,12 @@ import 'package:looper_player/core/services/storage/db_service.dart';
 import 'package:looper_player/core/services/storage/local_json_store.dart';
 import 'package:looper_player/core/motion/scroll_settler.dart';
 import 'package:looper_player/core/utils/logger_helper.dart';
-import 'package:looper_player/features/microg/data/account_auth.dart';
 import 'package:looper_player/features/microg/domain/auth_state.dart';
 import 'package:looper_player/features/microg/presentation/providers/auth_provider.dart';
 import 'package:looper_player/features/library/domain/models/models.dart';
 import 'package:looper_player/features/library/domain/song_dedupe.dart';
 import 'package:looper_player/features/search/domain/artist_credits.dart';
-import 'package:looper_player/features/search/domain/search_rank.dart';
+import 'package:looper_player/features/search/domain/mochy_search.dart';
 import 'package:looper_player/features/online/data/account_data_sync.dart';
 import 'package:looper_player/features/online/data/guest_feed_service.dart';
 import 'package:looper_player/features/online/data/innertube.dart';
@@ -616,7 +615,6 @@ class OnlineSearchState {
     this.cardsLoading = const {},
     this.topSong,
     this.topCollection,
-    this.rankedSongs = const [],
     this.sectionOrder = const [
       RankSection.songs,
       RankSection.artists,
@@ -626,8 +624,8 @@ class OnlineSearchState {
   });
   final String query;
 
-  /// All online songs in fetch order: the ranked first page, then the
-  /// continuation pages [loadMore] appends.
+  /// All online songs in YouTube's order: the filtered songs search's
+  /// first page, then the continuation pages [loadMore] appends.
   final List<OnlineSong> songs;
   final List<OnlineCollection> artists;
   final List<OnlineCollection> albums;
@@ -641,18 +639,15 @@ class OnlineSearchState {
   final Map<CollectionKind, String> cardTokens;
   final Set<CollectionKind> cardsLoading;
 
-  /// The ranked best match, when it is a song. Only one of [topSong] and
-  /// [topCollection] is ever set.
+  /// Mochy's top pick over the summary (see mochy_search.dart). Only
+  /// one of [topSong] and [topCollection] is ever set.
   final OnlineSong? topSong;
 
-  /// The ranked best match, when it is an artist, album or playlist.
+  /// Mochy's top pick over the summary, when it is an artist, album or
+  /// playlist.
   final OnlineCollection? topCollection;
 
-  /// The ranked first page of songs, in rank order. [loadMore] appends
-  /// to [songs] only, so the top result never moves under the user's feet.
-  final List<OnlineSong> rankedSongs;
-
-  /// Non-empty sections, best-matching first (see search_rank.dart).
+  /// Non-empty sections, in the summary's order (see mochy_search.dart).
   final List<RankSection> sectionOrder;
 
   List<OnlineCollection> cardsOf(CollectionKind kind) => switch (kind) {
@@ -676,7 +671,6 @@ class OnlineSearchState {
     Set<CollectionKind>? cardsLoading,
     OnlineSong? topSong,
     OnlineCollection? topCollection,
-    List<OnlineSong>? rankedSongs,
     List<RankSection>? sectionOrder,
   }) => OnlineSearchState(
     query: query,
@@ -692,7 +686,6 @@ class OnlineSearchState {
     cardsLoading: cardsLoading ?? this.cardsLoading,
     topSong: topSong ?? this.topSong,
     topCollection: topCollection ?? this.topCollection,
-    rankedSongs: rankedSongs ?? this.rankedSongs,
     sectionOrder: sectionOrder ?? this.sectionOrder,
   );
 }
@@ -733,25 +726,34 @@ class OnlineSearchNotifier extends Notifier<OnlineSearchState> {
   /// Same query again (Retry).
   Future<void> retry() => _run(state.query);
 
-  /// The search, Prism's way: the unfiltered page (YouTube's own "Top
-  /// result" card and its songs) and one filtered search per kind, all in
-  /// parallel, then ranked by [rankTopSearch]. Anonymous first (see
-  /// [OnlineApi.searchWithAccount]): a signed search is personalised by
-  /// the account's history, which is what buried the hit; the account is
-  /// only used when the anonymous search comes back empty, and then it
-  /// sticks for the rest of the session.
+  /// The search, Mochy's way: one unfiltered summary call (YouTube's
+  /// own top-result card and flat rows, in backend order) and the filtered
+  /// per-kind calls, all signed on the transport v3.2.20 proved — the one
+  /// that loaded 237 songs for "wiggle". Every call is guarded on its
+  /// own: a failed summary still shows the songs, a failed songs call
+  /// still shows the summary, and a failed kind call falls back to the
+  /// summary's rows for that kind. v3.2.21 did the opposite — one throw
+  /// in the new parser killed the whole search, so the screen showed the
+  /// error banner with zero online songs. Only when every call fails
+  /// does the state carry an error, and the screen keeps the local
+  /// matches.
   Future<void> _run(String query) async {
     state = OnlineSearchState(query: query, loading: true);
     final tokens = <CollectionKind, String>{};
-    final anon = !OnlineApi.searchWithAccount;
-    final signedIn = AccountAuth.instance.signedIn;
+
+    /// A call that answers nothing instead of throwing: a failure here
+    /// is an empty list, never the whole search.
+    Future<T> guard<T>(Future<T> call, T fallback) async {
+      try {
+        return await call;
+      } catch (_) {
+        return fallback;
+      }
+    }
+
     Future<List<OnlineCollection>> cards(CollectionKind k) async {
       try {
-        final (list, token) = await OnlineApi.searchCollectionsPage(
-          query,
-          k,
-          anonymous: anon,
-        );
+        final (list, token) = await OnlineApi.searchCollectionsPage(query, k);
         if (token != null) tokens[k] = token;
         return list;
       } catch (_) {
@@ -759,76 +761,78 @@ class OnlineSearchNotifier extends Notifier<OnlineSearchState> {
       }
     }
 
-    try {
-      final songsF = OnlineApi.searchSongs(query, anonymous: anon);
-      final topF = OnlineApi.searchTopPage(query, anonymous: anon);
-      final artistsF = cards(CollectionKind.artist);
-      final albumsF = cards(CollectionKind.album);
-      final playlistsF = cards(CollectionKind.playlist);
-      var (songs, token) = await songsF;
-      var top = await topF;
-      final artists = await artistsF;
-      final albums = await albumsF;
-      final playlists = await playlistsF;
-      // A search asked without the account that found nothing: ask it
-      // again with the account (Prism's SearchAccount: only the songs
-      // search and the unfiltered page need it).
-      if (anon && signedIn) {
-        if (songs.isEmpty) {
-          try {
-            final again = await OnlineApi.searchSongs(query);
-            if (again.$1.isNotEmpty) {
-              songs = again.$1;
-              token = again.$2;
-              OnlineApi.searchWithAccount = true;
-            }
-          } catch (_) {}
-        }
-        if (top.song == null &&
-            top.collection == null &&
-            top.pageSongs.isEmpty) {
-          try {
-            final again = await OnlineApi.searchTopPage(query);
-            if (again.song != null ||
-                again.collection != null ||
-                again.pageSongs.isNotEmpty) {
-              top = again;
-              OnlineApi.searchWithAccount = true;
-            }
-          } catch (_) {}
-        }
-      }
-      final ranked = rankTopSearch(
+    final songsF = guard(
+      OnlineApi.searchSongs(query),
+      (const <OnlineSong>[], null),
+    );
+    final summaryF = guard(
+      OnlineApi.searchSummary(query),
+      const <OnlineSearchSummary>[],
+    );
+    final artistsF = cards(CollectionKind.artist);
+    final albumsF = cards(CollectionKind.album);
+    final playlistsF = cards(CollectionKind.playlist);
+    final (songs, token) = await songsF;
+    final summary = await summaryF;
+    final artists = await artistsF;
+    final albums = await albumsF;
+    final playlists = await playlistsF;
+    if (state.query != query) return;
+
+    // Mochy's top pick over the summary's flat items, in backend order.
+    final top = pickTopResult(flattenSummary(summary), query);
+    // A kind whose filtered call failed falls back to the summary's rows
+    // for that kind, so a failure never empties a tab the summary filled.
+    List<OnlineCollection> summaryKind(CollectionKind kind) => [
+      for (final sec in summary)
+        for (final c in sec.collections)
+          if (c.kind == kind) c,
+    ];
+    final nextArtists = artists.isNotEmpty
+        ? artists
+        : summaryKind(CollectionKind.artist);
+    final nextAlbums = albums.isNotEmpty
+        ? albums
+        : summaryKind(CollectionKind.album);
+    final nextPlaylists = playlists.isNotEmpty
+        ? playlists
+        : summaryKind(CollectionKind.playlist);
+    final withContent = {
+      if (songs.isNotEmpty) RankSection.songs,
+      if (nextArtists.isNotEmpty) RankSection.artists,
+      if (nextAlbums.isNotEmpty) RankSection.albums,
+      if (nextPlaylists.isNotEmpty) RankSection.playlists,
+    };
+    final hasAnything =
+        songs.isNotEmpty ||
+        nextArtists.isNotEmpty ||
+        nextAlbums.isNotEmpty ||
+        nextPlaylists.isNotEmpty ||
+        top != null;
+    if (!hasAnything) {
+      state = OnlineSearchState(
         query: query,
-        songs: songs,
-        artists: artists,
-        albums: albums,
-        playlists: playlists,
-        cardSong: top.song,
-        cardCollection: top.collection,
-        pageSongs: top.pageSongs,
+        error: Exception('online search failed'),
       );
-      final next = OnlineSearchState(
-        query: query,
-        songs: ranked.songs,
-        artists: ranked.artists,
-        albums: ranked.albums,
-        playlists: ranked.playlists,
-        continuation: token,
-        cardTokens: tokens,
-        topSong: ranked.topSong,
-        topCollection: ranked.topCollection,
-        rankedSongs: ranked.songs,
-        sectionOrder: ranked.sectionOrder,
-      );
-      if (state.query != query) return;
-      state = next;
-      _cache[query] = (DateTime.now(), next);
-      if (_cache.length > 30) _cache.remove(_cache.keys.first);
-    } catch (e) {
-      if (state.query != query) return;
-      state = OnlineSearchState(query: query, error: e);
+      return;
     }
+    final next = OnlineSearchState(
+      query: query,
+      songs: songs,
+      artists: nextArtists,
+      albums: nextAlbums,
+      playlists: nextPlaylists,
+      continuation: token,
+      cardTokens: tokens,
+      topSong: top?.item is OnlineSong ? top!.item as OnlineSong : null,
+      topCollection: top?.item is OnlineCollection
+          ? top!.item as OnlineCollection
+          : null,
+      sectionOrder: sectionOrderFromSummary(summary, withContent),
+    );
+    state = next;
+    _cache[query] = (DateTime.now(), next);
+    if (_cache.length > 30) _cache.remove(_cache.keys.first);
   }
 
   /// Next page of songs; the cursor belongs to this query only.

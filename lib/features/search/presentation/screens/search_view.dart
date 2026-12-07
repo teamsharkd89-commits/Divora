@@ -2,7 +2,7 @@ import 'package:looper_player/core/motion/looper_scroll_physics.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/online/data/parsers.dart'
     show OnlineCollection, OnlineSong;
-import 'package:looper_player/features/search/domain/search_rank.dart';
+import 'package:looper_player/features/search/domain/mochy_search.dart';
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/sources/presentation/source_search_sliver.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
@@ -46,8 +46,8 @@ class SearchResults {
   final List<Playlist> playlists;
   final List<String> genres;
 
-  /// The ranked best match, when it is a song. Only one of [topSong] and
-  /// [topCollection] is ever set (see search_rank.dart).
+  /// Mochy's top pick, when it is a song. Only one of [topSong] and
+  /// [topCollection] is ever set (see mochy_search.dart).
   final OnlineSong? topSong;
 
   /// The ranked best match, when it is an artist, album or playlist.
@@ -60,7 +60,7 @@ class SearchResults {
   final List<OnlineCollection> onlineAlbums;
   final List<OnlineCollection> onlinePlaylists;
 
-  /// Non-empty sections, best-matching first (see search_rank.dart).
+  /// Non-empty sections, in the summary's order (see mochy_search.dart).
   final List<RankSection> sectionOrder;
 
   SearchResults({

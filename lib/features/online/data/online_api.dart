@@ -23,27 +23,22 @@ class OnlinePlaylistAddException implements Exception {
   String toString() => message;
 }
 
-/// YouTube Music reads. Search filter params verified November 2026.
-/// They travel decoded in the JSON body ("%3D" is only how they look in a
-/// URL): Prism sends them decoded, and an encoded value in the body is not
-/// a filter YouTube recognises.
+/// YouTube Music reads, Mochy's way: one unfiltered `search` call for
+/// the summary (YouTube's own top-result card and rows, in backend
+/// order), one filtered call per kind. Search filter params travel
+/// URL-encoded in the JSON body, as Mochy's InnerTube library sends them
+/// (and as v3.2.20 verified live); the v3.2.21 claim that YouTube wants
+/// them decoded was wrong. Searches ride the linked Google account, as
+/// v3.2.20 did — the account is what the user linked it for, and the
+/// signed search is the one that loaded 237 songs.
 abstract final class OnlineApi {
-  static const _songs = 'EgWKAQIIAWoKEAkQBRAKEAMQBA==';
-  static const _albums = 'EgWKAQIYAWoKEAkQAxAEEAkQBQ==';
-  static const _artists = 'EgWKAQIgAWoKEAkQChAFEAMQBA==';
-  static const _playlists = 'EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ=';
+  static const _songs = 'EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D';
+  static const _albums = 'EgWKAQIYAWoKEAkQAxAEEAkQBQ%3D%3D';
+  static const _artists = 'EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D';
+  static const _playlists = 'EgeKAQQoADgBagwQDhAKEAMQBRAJEAQ%3D';
 
   /// Cap for long playlist walks (100 rows a page).
   static const _maxPages = 50;
-
-  /// Searches go with the account for the rest of the session once the
-  /// account found what the anonymous search didn't (Prism's
-  /// SearchAccount). Searches and the account: they go without it, so
-  /// they stay out of the account's YouTube search history; but where
-  /// YouTube Music needs Premium, its song search comes back empty
-  /// without the account, so such a search that comes back empty is
-  /// asked once more with the account.
-  static bool searchWithAccount = false;
 
   static InnerTube get _it => InnerTube.instance;
 
@@ -51,7 +46,6 @@ abstract final class OnlineApi {
     String query, {
     String? continuation,
     bool automatic = false,
-    bool anonymous = false,
   }) async => parseSongSearch(
     await _it.music(
       'search',
@@ -59,24 +53,18 @@ abstract final class OnlineApi {
           ? {'query': query, 'params': _songs}
           : {'continuation': continuation},
       automatic: automatic,
-      anonymous: anonymous,
     ),
   );
 
-  /// YouTube Music's own "Top result" card and the songs on the same
-  /// unfiltered search page. No filter params: the mixed page is what
-  /// carries the card.
-  static Future<OnlineTopPage> searchTopPage(
+  /// Mochy's summary call: one unfiltered `search` (no filter params),
+  /// YouTube's own top-result card first, then the flat rows, all in
+  /// backend order. This is what the Todo overview shows; the filtered
+  /// [searchSongs] call feeds the Canciones tab and its continuation.
+  static Future<OnlineSearchSummary> searchSummary(
     String query, {
     bool automatic = false,
-    bool anonymous = false,
-  }) async => parseSearchTopPage(
-    await _it.music(
-      'search',
-      {'query': query},
-      automatic: automatic,
-      anonymous: anonymous,
-    ),
+  }) async => parseSearchSummary(
+    await _it.music('search', {'query': query}, automatic: automatic),
   );
 
   static Future<List<OnlineCollection>> searchCollections(
@@ -93,7 +81,6 @@ abstract final class OnlineApi {
     CollectionKind kind, {
     String? continuation,
     bool automatic = false,
-    bool anonymous = false,
   }) async {
     final params = switch (kind) {
       CollectionKind.album => _albums,
@@ -107,7 +94,6 @@ abstract final class OnlineApi {
             ? {'query': query, 'params': params}
             : {'continuation': continuation},
         automatic: automatic,
-        anonymous: anonymous,
       ),
     );
     return (cards.where((c) => c.kind == kind).toList(), token);

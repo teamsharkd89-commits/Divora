@@ -26,7 +26,7 @@ import 'package:looper_player/features/playlists/data/services/playlist_service.
 import 'package:looper_player/features/playlists/presentation/screens/playlist_view.dart'
     show playlistProvider;
 import 'package:looper_player/features/search/domain/artist_credits.dart';
-import 'package:looper_player/features/search/domain/search_rank.dart';
+import 'package:looper_player/features/search/domain/mochy_search.dart';
 import 'package:looper_player/features/search/domain/lyric_snippet.dart';
 import 'package:looper_player/features/search/presentation/screens/search_view.dart';
 import 'package:looper_player/features/analyze/presentation/widgets/analyze_common.dart'
@@ -196,18 +196,17 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
             RankSection.albums,
             RankSection.playlists,
           ];
-    // One ranked song list: the ranked first page of YouTube Music
-    // results merged with the local matches (a downloaded twin keeps its
-    // local row at the ranked place), then the "load more" pages, then
-    // the local-only songs. Only the online results for this exact query
-    // merge in — a stale page from the previous query never leaks into
-    // the new one.
+    // One song list: YouTube Music's songs, in the order YouTube
+    // returned them (never re-ranked), merged with the local matches —
+    // a downloaded twin keeps its local row at YouTube's place, and
+    // local-only songs come after the online ones. Only the online
+    // results for this exact query merge in — a stale page from the
+    // previous query never leaks into the new one.
     final display = results == null
         ? null
         : SearchResults(
-            songs: mergeRankedSongs(
-              ranked: onlineForQuery ? onlineState.rankedSongs : const [],
-              extra: onlineForQuery ? onlineState.songs : const [],
+            songs: mergeSummarySongs(
+              online: onlineForQuery ? onlineState.songs : const [],
               local: results.songs,
             ),
             albums: results.albums,
@@ -339,8 +338,9 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
 
 /// The kinds that have matches in [results], in chip order, with how many.
 /// [_SearchKind.all] is always present.
-/// Chip counts: songs is the merged ranked list ([mergeRankedSongs] —
-/// local + online, deduplicated), so it is NOT added to [online] again;
+/// Chip counts: songs is the merged list ([mergeSummarySongs] —
+/// online in YouTube's order + local, deduplicated), so it is NOT added
+/// to [online] again;
 /// artists, albums and playlists are local matches plus [online]. A kind
 /// with none of either gets no chip.
 Map<_SearchKind, int> _countsOf(

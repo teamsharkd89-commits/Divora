@@ -39,8 +39,7 @@ class OnlineSong {
 
   /// How often the song has been played ("189M plays" in its row), only
   /// where the response states it. Search rows carry it in a third
-  /// column; it is what orders songs of the same title (see
-  /// search_rank.dart). Null means YouTube did not say.
+  /// column. Null means YouTube did not say.
   final int? plays;
 
   /// The album recording: its timing matches album-timed lyrics.
@@ -168,16 +167,6 @@ const _countUnits = <String, double>{
   'm': 1e6,
   'b': 1e9,
 };
-
-/// "444M monthly audience", "3.55K subscribers" -> a number. In other
-/// languages too: the first number in the artist's subtitle with the size
-/// word right after it.
-int audienceOf(String? subtitle) {
-  if (subtitle == null) return 0;
-  final i = subtitle.indexOf(' • ');
-  final rest = i < 0 ? subtitle : subtitle.substring(i + 3);
-  return countNumber(rest);
-}
 
 enum CollectionKind { album, playlist, artist }
 
@@ -853,11 +842,13 @@ OnlineSong? songFromListItem(
     duration ??= parseDuration(run['text'] as String?);
   }
   // How often it's been played: a song row's own third column ("189M
-  // plays"). Search rows carry it; it is what orders songs of the same
-  // title (see search_rank.dart).
+  // plays"). Search rows carry it. The column is a text node (a Map),
+  // never a bare string: casting it (`c as String?`) threw on every row
+  // with a third column, which killed the whole online search in v3.2.21
+  // (see mochy_search.dart).
   int? plays;
   for (final c in columns.skip(2)) {
-    final text = c as String?;
+    final text = runText(c);
     if (text == null || !text.contains(RegExp(r'\d'))) continue;
     final n = countNumber(text);
     if (n > 0) {
@@ -1198,113 +1189,119 @@ String? homeContinuation(Map<String, dynamic> json) =>
   return (songs, token);
 }
 
-/// The unfiltered search page: YouTube Music's own "Top result" card
-/// (`musicCardShelfRenderer`) and the songs on the same page (not videos).
-/// The card is YouTube's own best guess, good at abbreviations and typos
-/// ("adtr", "taylor swfit"). The page songs sometimes hold the song a
-/// title is known for when the song search leaves it out ("halo":
-/// Beyoncé's, under a Halo game soundtrack card).
-typedef OnlineTopPage = ({
-  OnlineSong? song,
-  OnlineCollection? collection,
-  List<OnlineSong> pageSongs,
-});
+/// One section of YouTube Music's unfiltered search page, in the order
+/// YouTube returned it: the top-result card section first, then the flat
+/// rows. Mochy's search shows these as they come — no re-ranking — so the
+/// parser keeps YouTube's order and only splits rows into songs and
+/// collections.
+class OnlineSearchSection {
+  const OnlineSearchSection({
+    required this.title,
+    this.songs = const [],
+    this.collections = const [],
+    this.isCard = false,
+  });
 
-OnlineTopPage parseSearchTopPage(Map<String, dynamic> json) {
-  final card = findAll(json, 'musicCardShelfRenderer').firstOrNull;
-  final (song, collection) =
-      card == null ? (null, null) : _cardFromShelf(card);
-  final pageSongs = [
-    for (final r in findAll(json, 'musicResponsiveListItemRenderer'))
-      ?songFromListItem(r),
-  ].where((s) => !s.isVideo).toList();
-  return (song: song, collection: collection, pageSongs: pageSongs);
+  /// The shelf's title ("Top result" for the card section).
+  final String title;
+
+  /// The section's songs, in YouTube's order. In the card section the
+  /// card's own song, when it is one, is first.
+  final List<OnlineSong> songs;
+
+  /// The section's artists, albums and playlists, in YouTube's order.
+  final List<OnlineCollection> collections;
+
+  /// True for the top-result card section.
+  final bool isCard;
 }
 
-/// The "Top result" card of YouTube Music's unfiltered search: an artist,
-/// album, playlist or song. (Prism's Parser.card.)
-(OnlineSong?, OnlineCollection?) _cardFromShelf(Map<String, dynamic> r) {
-  final titleRuns = _runs(r['title']);
-  final title = runText(r['title']);
-  if (title == null || title.isEmpty) return (null, null);
-  final subtitleRuns = _runs(r['subtitle']);
-  final subtitle = runText(r['subtitle']);
-  final thumb = bestThumbnail(r['thumbnail']);
-  final nav =
-      _at(titleRuns.firstOrNull, ['navigationEndpoint']) ?? _at(r, ['onTap']);
-  final watch = _at(nav, ['watchEndpoint']);
-  if (watch is Map) {
-    final videoId = watch['videoId'] as String?;
-    if (videoId == null) return (null, null);
-    final vt = _videoType(<String, dynamic>{
-      'navigationEndpoint': <String, dynamic>{'watchEndpoint': watch},
-    });
-    if (vt == videoTypePodcast) return (null, null);
-    int? duration;
-    for (final run in subtitleRuns.reversed) {
-      duration ??= parseDuration(run['text'] as String?);
+/// The unfiltered search page, as Mochy's searchSummary reads it: the
+/// top-result card first, then the flat rows, all in YouTube's order
+/// (Mochy: `YouTube.searchSummary`, one unfiltered `search` call, no
+/// filter params, sections as returned). The rows after the card come in
+/// `itemSectionRenderer` wrappers, not in kind shelves, so they are read
+/// flat: a row with a video id is a song, a row with a browse id is a
+/// collection, anything else (podcast episodes, channel profiles with no
+/// kind) is dropped. Verified against the live "wiggle" answer
+/// (2026-12-07): the card is The Wiggles, the first row Jason Derulo's
+/// "Wiggle (con Snoop Dogg)", the parody third.
+typedef OnlineSearchSummary = List<OnlineSearchSection>;
+
+OnlineSearchSummary parseSearchSummary(Map<String, dynamic> json) {
+  final sections = <OnlineSearchSection>[];
+
+  OnlineSearchSection parseRows(
+    String title, {
+    required List<Object?> rows,
+    OnlineSong? cardSong,
+    OnlineCollection? cardCollection,
+    bool isCard = false,
+  }) {
+    final songs = <OnlineSong>[if (cardSong != null) cardSong];
+    final collections = <OnlineCollection>[
+      if (cardCollection != null) cardCollection,
+    ];
+    final seenSongs = {for (final s in songs) s.videoId};
+    final seenCols = {for (final c in collections) c.browseId};
+    for (final item in rows) {
+      final m = _at(item, ['musicResponsiveListItemRenderer']);
+      if (m is! Map) continue;
+      final row = m.cast<String, dynamic>();
+      final song = songFromListItem(row);
+      if (song != null && seenSongs.add(song.videoId)) {
+        songs.add(song);
+        continue;
+      }
+      final collection = collectionFromListItem(row);
+      if (collection != null && seenCols.add(collection.browseId)) {
+        collections.add(collection);
+      }
     }
-    final artists = _artistsFrom(subtitleRuns);
-    final albumRun = subtitleRuns.where(_isAlbumRun).firstOrNull;
-    final isVideo =
-        vt == videoTypeOfficial || vt == videoTypeFanUpload;
-    // A video card's views ("Video • Black Gryph0n & Baasik • 52M views
-    // • 2:44"); a song card says none.
-    final plays =
-        isVideo && subtitle != null ? _countAfterArtist(subtitle, 2) : null;
-    return (
-      OnlineSong(
-        videoId: videoId,
-        title: title,
-        artist: artists,
-        album: albumRun?['text'] as String?,
-        durationMs: duration,
-        thumbnail: thumb,
-        videoType: vt,
-        plays: plays,
-      ),
-      null,
+    return OnlineSearchSection(
+      title: title,
+      songs: songs,
+      collections: collections,
+      isCard: isCard,
     );
   }
-  final browse = _at(nav, ['browseEndpoint']);
-  if (browse is! Map) return (null, null);
-  final browseId = browse['browseId'] as String?;
-  if (browseId == null) return (null, null);
-  final kind = _kindFor(
-    _at(browse, [
-          'browseEndpointContextSupportedConfigs',
-          'browseEndpointContextMusicConfig',
-          'pageType',
-        ])
-        as String?,
-    browseId,
-  );
-  if (kind == null) return (null, null);
-  return (
-    null,
-    OnlineCollection(
-      browseId: browseId,
-      title: title,
-      kind: kind,
-      subtitle: subtitle,
-      thumbnail: thumb,
-    ),
-  );
-}
 
-/// A view count in a subtitle ("Black Gryph0n & Baasik • 52M views •
-/// 2:44"; a card's starts "Video • …"): the first segment with a number
-/// after the [skip] leading ones (the type, the artist, whose name may
-/// hold digits), not the length. Null when there's none.
-int? _countAfterArtist(String subtitle, int skip) {
-  final parts = subtitle.split(' • ').skip(skip).map((s) => s.trim());
-  for (final p in parts) {
-    if (p.contains(RegExp(r'\d')) && parseDuration(p) == null) {
-      final n = countNumber(p);
-      if (n > 0) return n;
+  final card = findAll(json, 'musicCardShelfRenderer').firstOrNull;
+  if (card != null) {
+    final (song, collection) = _cardFromShelf(card);
+    final title =
+        runText(
+          _at(card, [
+            'header',
+            'musicCardShelfHeaderBasicRenderer',
+            'title',
+          ]),
+        ) ??
+        runText(card['title']) ??
+        'Top result';
+    final section = parseRows(
+      title,
+      rows: (card['contents'] as List? ?? const []),
+      cardSong: song,
+      cardCollection: collection,
+      isCard: true,
+    );
+    if (section.songs.isNotEmpty || section.collections.isNotEmpty) {
+      sections.add(section);
     }
   }
-  return null;
+  // The flat rows after the card: one itemSectionRenderer per row.
+  final rows = <Object?>[];
+  for (final s in findAll(json, 'itemSectionRenderer')) {
+    rows.addAll(s['contents'] as List? ?? const []);
+  }
+  if (rows.isNotEmpty) {
+    final section = parseRows('', rows: rows);
+    if (section.songs.isNotEmpty || section.collections.isNotEmpty) {
+      sections.add(section);
+    }
+  }
+  return sections;
 }
 
 /// Album / artist / playlist rows from a filtered search.
