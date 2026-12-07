@@ -124,7 +124,7 @@ int countNumber(String text) {
       break;
     }
   }
-  return (number * mult).toLong();
+  return (number * mult).toInt();
 }
 
 // Letters plus combining marks: Thai "ล้าน" and Hindi "लाख" carry vowel

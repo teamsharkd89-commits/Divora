@@ -657,11 +657,14 @@ RankedTopSearch rankTopSearch({
   // A title track ("After Hours" by The Weeknd) gives way to the album
   // it names.
   if (top is OnlineSong) {
+    // A local copy: `top` is captured by the closure below, which loses
+    // its promoted type.
+    final topSong = top;
     final album = rankedAlbums.where((a) {
       if (a.kind != CollectionKind.album) return false;
       if ((a.subtitle ?? '').startsWith('Single')) return false;
-      final artist = top!.artist ?? '';
-      return coreTitle(a.title) == coreTitle(top!.title) &&
+      final artist = topSong.artist ?? '';
+      return coreTitle(a.title) == coreTitle(topSong.title) &&
           coreTitle(a.title) == q &&
           artist.isNotEmpty &&
           (a.subtitle ?? '')
