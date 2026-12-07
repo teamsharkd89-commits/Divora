@@ -1304,6 +1304,92 @@ OnlineSearchSummary parseSearchSummary(Map<String, dynamic> json) {
   return sections;
 }
 
+/// The "Top result" card of YouTube Music's unfiltered search: an artist,
+/// album, playlist or song. (Prism's Parser.card.)
+(OnlineSong?, OnlineCollection?) _cardFromShelf(Map<String, dynamic> r) {
+  final titleRuns = _runs(r['title']);
+  final title = runText(r['title']);
+  if (title == null || title.isEmpty) return (null, null);
+  final subtitleRuns = _runs(r['subtitle']);
+  final subtitle = runText(r['subtitle']);
+  final thumb = bestThumbnail(r['thumbnail']);
+  final nav =
+      _at(titleRuns.firstOrNull, ['navigationEndpoint']) ?? _at(r, ['onTap']);
+  final watch = _at(nav, ['watchEndpoint']);
+  if (watch is Map) {
+    final videoId = watch['videoId'] as String?;
+    if (videoId == null) return (null, null);
+    final vt = _videoType(<String, dynamic>{
+      'navigationEndpoint': <String, dynamic>{'watchEndpoint': watch},
+    });
+    if (vt == videoTypePodcast) return (null, null);
+    int? duration;
+    for (final run in subtitleRuns.reversed) {
+      duration ??= parseDuration(run['text'] as String?);
+    }
+    final artists = _artistsFrom(subtitleRuns);
+    final albumRun = subtitleRuns.where(_isAlbumRun).firstOrNull;
+    final isVideo =
+        vt == videoTypeOfficial || vt == videoTypeFanUpload;
+    // A video card's views ("Video • Black Gryph0n & Baasik • 52M views
+    // • 2:44"); a song card says none.
+    final plays =
+        isVideo && subtitle != null ? _countAfterArtist(subtitle, 2) : null;
+    return (
+      OnlineSong(
+        videoId: videoId,
+        title: title,
+        artist: artists,
+        album: albumRun?['text'] as String?,
+        durationMs: duration,
+        thumbnail: thumb,
+        videoType: vt,
+        plays: plays,
+      ),
+      null,
+    );
+  }
+  final browse = _at(nav, ['browseEndpoint']);
+  if (browse is! Map) return (null, null);
+  final browseId = browse['browseId'] as String?;
+  if (browseId == null) return (null, null);
+  final kind = _kindFor(
+    _at(browse, [
+          'browseEndpointContextSupportedConfigs',
+          'browseEndpointContextMusicConfig',
+          'pageType',
+        ])
+        as String?,
+    browseId,
+  );
+  if (kind == null) return (null, null);
+  return (
+    null,
+    OnlineCollection(
+      browseId: browseId,
+      title: title,
+      kind: kind,
+      subtitle: subtitle,
+      thumbnail: thumb,
+    ),
+  );
+}
+
+/// A view count in a subtitle ("Black Gryph0n & Baasik • 52M views •
+/// 2:44"; a card's starts "Video • …"): the first segment with a number
+/// after the [skip] leading ones (the type, the artist, whose name may
+/// hold digits), not the length. Null when there's none.
+int? _countAfterArtist(String subtitle, int skip) {
+  final parts = subtitle.split(' • ').skip(skip).map((s) => s.trim());
+  for (final p in parts) {
+    if (p.contains(RegExp(r'\d')) && parseDuration(p) == null) {
+      final n = countNumber(p);
+      if (n > 0) return n;
+    }
+  }
+  return null;
+}
+
 /// Album / artist / playlist rows from a filtered search.
 List<OnlineCollection> parseCollectionSearch(Map<String, dynamic> json) => [
   for (final r in findAll(json, 'musicResponsiveListItemRenderer'))

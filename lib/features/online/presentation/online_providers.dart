@@ -767,7 +767,7 @@ class OnlineSearchNotifier extends Notifier<OnlineSearchState> {
     );
     final summaryF = guard(
       OnlineApi.searchSummary(query),
-      const <OnlineSearchSummary>[],
+      const <OnlineSearchSection>[],
     );
     final artistsF = cards(CollectionKind.artist);
     final albumsF = cards(CollectionKind.album);
