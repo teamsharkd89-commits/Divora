@@ -2054,34 +2054,37 @@ class _OnlineSearchSliverState extends ConsumerState<OnlineSearchSliver> {
               ),
             ),
           ),
-          if (s.continuation case final token?)
-            // A lazy list, so the footer builds (and loads) only when it
-            // scrolls near the screen.
-            SliverList.builder(
-              itemCount: 1,
-              itemBuilder: (context, _) {
-                final notifier = ref.read(onlineSearchProvider.notifier);
-                final auto = _autoLoaded != token;
-                if (auto && !s.loadingMore) {
-                  _autoLoaded = token;
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted) notifier.loadMore();
-                  });
-                }
-                return Center(
-                  child: s.loadingMore || auto
-                      ? const Padding(
-                          padding: EdgeInsets.all(12),
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : TextButton(
-                          onPressed: notifier.loadMore,
-                          child: Text(l10n.onlineLoadMore),
-                        ),
-                );
-              },
-            ),
         ],
+        if (s.continuation case final token?)
+          // A lazy list, so the footer builds (and loads) only when it
+          // scrolls near the screen. It lives outside the songs section:
+          // when the search tab already shows these songs in its merged
+          // ranked list, the section above is empty, but the next page
+          // still has to load.
+          SliverList.builder(
+            itemCount: 1,
+            itemBuilder: (context, _) {
+              final notifier = ref.read(onlineSearchProvider.notifier);
+              final auto = _autoLoaded != token;
+              if (auto && !s.loadingMore) {
+                _autoLoaded = token;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) notifier.loadMore();
+                });
+              }
+              return Center(
+                child: s.loadingMore || auto
+                    ? const Padding(
+                        padding: EdgeInsets.all(12),
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : TextButton(
+                        onPressed: notifier.loadMore,
+                        child: Text(l10n.onlineLoadMore),
+                      ),
+              );
+            },
+          ),
         if (s.albums.isNotEmpty) ...[
           SliverToBoxAdapter(
             child: OnlineSectionTitle(

@@ -1,5 +1,7 @@
 import 'package:looper_player/core/motion/looper_scroll_physics.dart';
 import 'package:looper_player/features/online/presentation/online_providers.dart';
+import 'package:looper_player/features/online/data/parsers.dart'
+    show OnlineSong;
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/sources/presentation/source_search_sliver.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
@@ -59,6 +61,19 @@ class SearchResults {
       genres.isEmpty;
 }
 
+/// The title without a trailing " (…)" or " […]" suffix, so a track
+/// literally called "Wiggle" still counts as an exact title match when
+/// YouTube shows it as "Wiggle (con Snoop Dogg)". Only for scoring; the
+/// displayed title never changes.
+String _baseTitle(String title) {
+  var t = title.toLowerCase().trim();
+  for (final sep in [' (', ' [']) {
+    final i = t.indexOf(sep);
+    if (i > 0) t = t.substring(0, i).trim();
+  }
+  return t;
+}
+
 /// Ranks how well [song] matches [lowerQuery] (already lower-cased) for
 /// search-result ordering: exact/prefix/substring title match, then a
 /// lyrics match, then an artist/album match, highest first. A pure function
@@ -70,8 +85,9 @@ int songSearchScore(Song song, String lowerQuery) {
   final artist = (song.artist ?? '').toLowerCase();
   final album = (song.album ?? '').toLowerCase();
 
-  // 1. Top Match Songs Name
-  if (title == lowerQuery) return 100;
+  // 1. Top Match Songs Name (the base title ignores a " (feat. …)" tail,
+  // so "Wiggle (con Snoop Dogg)" is an exact match for "wiggle").
+  if (_baseTitle(song.title) == lowerQuery) return 100;
   if (title.startsWith(lowerQuery)) return 90;
   if (title.contains(lowerQuery)) return 80;
 
@@ -82,6 +98,66 @@ int songSearchScore(Song song, String lowerQuery) {
   if (artist.contains(lowerQuery) || album.contains(lowerQuery)) return 30;
 
   return 0;
+}
+
+/// Merges the local library matches ([local], Isar rows — already including
+/// online songs seen before) with the fresh YouTube Music results
+/// ([online], in YouTube's relevance order) into ONE relevance-ranked song
+/// list, so a YouTube top hit is never buried under local matches.
+///
+/// Ranking: [songSearchScore] first (an exact title match — "Wiggle" for
+/// "wiggle" — beats a prefix match, which beats a lyrics/artist match);
+/// ties break by YouTube's order for online songs, then alphabetically
+/// for local-only songs. A song already in [local] (same `yt:` path) keeps
+/// its local row — the downloaded/owned copy — but inherits YouTube's
+/// rank, so the top hit does not sink below other results just because it
+/// was already seen. Pure function, no DB dependency.
+List<Song> rankSearchSongs({
+  required List<Song> local,
+  required List<OnlineSong> online,
+  required String query,
+}) {
+  final lowerQuery = query.toLowerCase();
+  final byPath = <String, ({Song song, int score, int ytIndex})>{};
+  // Local songs have no YouTube position: they lose ties to online songs,
+  // then sort alphabetically among themselves.
+  const localYtIndex = 1 << 30;
+  for (final song in local) {
+    byPath.putIfAbsent(
+      song.path,
+      () => (
+        song: song,
+        score: songSearchScore(song, lowerQuery),
+        ytIndex: localYtIndex,
+      ),
+    );
+  }
+  for (var i = 0; i < online.length; i++) {
+    final song = online[i].toSong();
+    final onlineScore = songSearchScore(song, lowerQuery);
+    final existing = byPath[song.path];
+    if (existing != null) {
+      // Twin already shown as the owned row: keep the local row, but
+      // inherit YouTube's rank (and the better score) so the top hit
+      // keeps its place.
+      byPath[song.path] = (
+        song: existing.song,
+        score: existing.score > onlineScore ? existing.score : onlineScore,
+        ytIndex: i,
+      );
+      continue;
+    }
+    byPath[song.path] = (song: song, score: onlineScore, ytIndex: i);
+  }
+  final scored = byPath.values.toList();
+  scored.sort((a, b) {
+    if (a.score != b.score) return b.score.compareTo(a.score);
+    if (a.ytIndex != b.ytIndex) return a.ytIndex.compareTo(b.ytIndex);
+    return a.song.title.toLowerCase().compareTo(
+      b.song.title.toLowerCase(),
+    );
+  });
+  return [for (final e in scored) e.song];
 }
 
 @Riverpod(keepAlive: true)

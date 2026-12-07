@@ -1,7 +1,7 @@
 import 'package:looper_player/core/motion/looper_scroll_physics.dart';
 import 'package:looper_player/features/online/presentation/online_widgets.dart';
 import 'package:looper_player/features/online/data/parsers.dart'
-    show CollectionKind;
+    show CollectionKind, OnlineSong;
 import 'package:looper_player/features/online/presentation/online_providers.dart';
 import 'package:looper_player/features/library/data/services/artist_catalog.dart';
 import 'package:looper_player/core/providers/collection_navigation.dart';
@@ -185,6 +185,27 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
     final selecting = _selected.isNotEmpty && results != null;
 
     final onlineActive = ref.watch(onlineActiveProvider);
+    // One ranked song list: the local matches merged with the fresh
+    // YouTube Music results (YouTube's order breaks ties), so a YouTube
+    // top hit is never buried under local matches. Only the online results
+    // for this exact query merge in — a stale page from the previous query
+    // never leaks into the new one.
+    final onlineState = ref.watch(onlineSearchProvider);
+    final display = results == null
+        ? null
+        : SearchResults(
+            songs: rankSearchSongs(
+              local: results.songs,
+              online: onlineActive && onlineState.query == query
+                  ? onlineState.songs
+                  : const <OnlineSong>[],
+              query: query,
+            ),
+            albums: results.albums,
+            artists: results.artists,
+            playlists: results.playlists,
+            genres: results.genres,
+          );
     // Online result sizes, so YouTube-only kinds get a filter chip too.
     final online = onlineActive
         ? ref.watch(
@@ -208,7 +229,7 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
           : const AppLoadingIndicator();
     } else if (results.isEmpty &&
         onlineActive &&
-        _countsOf(results, online).length <= 1) {
+        _countsOf(display!, online).length <= 1) {
       // Nothing on the device: online results take the whole page.
       body = CustomScrollView(
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -220,7 +241,7 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
     } else if (results.isEmpty && !onlineActive) {
       body = _NoResults(query: query);
     } else {
-      final counts = _countsOf(results, online);
+      final counts = _countsOf(display!, online);
       // A selection is always shown against the full song list, and a kind
       // whose matches vanished on the last keystroke falls back to All.
       final kind = selecting
@@ -239,13 +260,13 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
             ),
           Expanded(
             child: _SearchResultsBody(
-              results: results,
+              results: display!,
               query: query,
               kind: kind,
               selected: _selected,
               onShowKind: (next) => setState(() => _kind = next),
               onToggle: _toggle,
-              onSelectAll: () => _selectAll(results.songs),
+              onSelectAll: () => _selectAll(display!.songs),
               onRemember: _remember,
             ),
           ),
@@ -269,9 +290,9 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
                       key: const ValueKey('search-selection-bar'),
                       count: _selected.length,
                       onCancel: _clearSelection,
-                      onSelectAll: () => _selectAll(results.songs),
+                      onSelectAll: () => _selectAll(display!.songs),
                       onAddToPlaylist: () =>
-                          _addSelectedToPlaylist(results.songs),
+                          _addSelectedToPlaylist(display!.songs),
                     )
                   : _SearchHeader(
                       key: const ValueKey('search-header'),
@@ -301,14 +322,16 @@ class _AndroidSearchTabState extends ConsumerState<AndroidSearchTab> {
 
 /// The kinds that have matches in [results], in chip order, with how many.
 /// [_SearchKind.all] is always present.
-/// Chip counts: local matches plus [online] (songs, artists, albums,
-/// playlists); a kind with none of either gets no chip.
+/// Chip counts: songs is the merged ranked list ([rankSearchSongs] —
+/// local + online, deduplicated), so it is NOT added to [online] again;
+/// artists, albums and playlists are local matches plus [online]. A kind
+/// with none of either gets no chip.
 Map<_SearchKind, int> _countsOf(
   SearchResults results,
   (int, int, int, int) online,
 ) {
   final (songs, artists, albums, playlists) = (
-    results.songs.length + online.$1,
+    results.songs.length,
     results.artists.length + online.$2,
     results.albums.length + online.$3,
     results.playlists.length + online.$4,
